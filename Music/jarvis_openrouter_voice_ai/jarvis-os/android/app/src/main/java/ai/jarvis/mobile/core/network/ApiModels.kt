@@ -43,12 +43,28 @@ data class ChatEvent(
 )
 
 @Serializable
+data class ModelInfo(
+    val id: String = "",
+    val rank: Int = 0,
+    @SerialName("intelligence_index") val intelligenceIndex: Double? = null,
+    val tools: Boolean = false,
+    val reasoning: Boolean = false,
+    val vision: Boolean = false,
+    val audio: Boolean = false,
+    val video: Boolean = false,
+    @SerialName("context_length") val contextLength: Long = 0,
+    @SerialName("max_completion_tokens") val maxCompletionTokens: Long = 0,
+    @SerialName("rank_reason") val rankReason: String = "",
+)
+
+@Serializable
 data class HealthInfo(
     val status: String = "unknown",
     val version: String = "",
     val provider: String = "",
     val model: String = "",
     val models: List<String> = emptyList(),
+    @SerialName("model_details") val modelDetails: List<ModelInfo> = emptyList(),
     val vision: Boolean = false,
     val tts: String = "",
     val telugu_tts: Boolean = false,

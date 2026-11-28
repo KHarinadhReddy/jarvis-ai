@@ -78,6 +78,10 @@ and rebuild + reinstall. Then **no laptop, no `adb reverse`, no local backend** 
 ```bash
 curl https://your-public-url/v1/health
 # expect {"status":"online",...,"provider":"openrouter",...,"configured":true}
+# /v1/health also includes the ranked free model list (models + model_details).
+curl https://your-public-url/v1/models
+# all zero-cost OpenRouter models, ranked strongest first; JSON API for the app
+# Open https://your-public-url/models in a browser for the readable HUD page.
 ```
 
 ## Security

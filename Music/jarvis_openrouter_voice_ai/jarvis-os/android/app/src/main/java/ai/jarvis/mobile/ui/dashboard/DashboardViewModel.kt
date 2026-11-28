@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import ai.jarvis.mobile.JarvisApp
 import ai.jarvis.mobile.core.data.MessageEntity
 import ai.jarvis.mobile.core.network.ApiException
+import ai.jarvis.mobile.core.network.ModelInfo
 import ai.jarvis.mobile.core.system.DeviceStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,6 +28,7 @@ data class BackendState(
     val provider: String = "",
     val model: String = "",
     val models: List<String> = emptyList(),
+    val modelDetails: List<ModelInfo> = emptyList(),
     val message: String = "Not checked yet",
 )
 
@@ -98,6 +100,7 @@ class DashboardViewModel(private val app: JarvisApp) : ViewModel() {
                     provider = health.provider,
                     model = health.model,
                     models = health.models,
+                    modelDetails = health.modelDetails,
                     message = if (health.configured) "AI online" else "Backend online; no AI key configured",
                 )
             } catch (error: ApiException) {

@@ -435,7 +435,7 @@ fun DashboardScreen(
             Text(
                 if (backend.configured) {
                     if (backend.models.size > 1) {
-                        "AI link ready • ${backend.models.joinToString(", ")}"
+                        "AI link ready • ${backend.models.size} free models, ranked strongest first"
                     } else {
                         "AI link ready"
                     }
@@ -447,6 +447,64 @@ fun DashboardScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (backend.configured && backend.models.size > 1) {
+                Spacer(Modifier.height(10.dp))
+                HudPanel(title = "Free AI models / ranked", accent = Cyan, contentPadding = 12.dp) {
+                    val details = backend.modelDetails
+                    if (details.isNotEmpty()) {
+                        details.forEach { model ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    "#${model.rank}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Cyan,
+                                    modifier = Modifier.width(28.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        model.id,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val badges = buildList {
+                                        model.intelligenceIndex?.let { add("II ${it}") }
+                                        if (model.tools) add("tools")
+                                        if (model.reasoning) add("reasoning")
+                                        if (model.vision) add("vision")
+                                        if (model.audio) add("audio")
+                                        if (model.video) add("video")
+                                        if (model.contextLength > 0) add("${model.contextLength / 1000}k ctx")
+                                    }
+                                    Text(
+                                        badges.joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    } else {
+                        backend.models.forEachIndexed { index, id ->
+                            Text(
+                                "#${index + 1}  $id",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (index == 0) Cyan else TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
+                }
+            }
         }
 
         Spacer(Modifier.height(16.dp))

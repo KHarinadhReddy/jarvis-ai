@@ -24,15 +24,23 @@ class Settings(BaseSettings):
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_model: str = "nvidia/nemotron-3.5-super-vl:free"
 
-    # More than three selectable AI models. The default is first; the rest are
-    # exposed through /v1/models and can be requested per call via the `model` field.
-    # Best FREE OpenRouter models with vision + tools (+reasoning), 3-4 selectable.
-    # Free tier still has daily rate limits (429); can't verify key quota.
+    # Curated fallback list. The live catalogue is discovered from OpenRouter's
+    # public /models endpoint by app.model_catalog and ranked most-intelligent first.
+    # This list is only used if that endpoint is unavailable. Free tier still has 429s.
     openrouter_models: list[str] = [
-        "nvidia/nemotron-3.5-super-vl:free",                  # 1M ctx, image+video, tools, reasoning
-        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", # 256k, image+audio+video, tools, reasoning
-        "google/gemma-4-31b-it:free",                          # 262k, image+video, tools
-        "google/gemma-4-26b-a4b-it:free",                      # 262k, image+video, tools
+        "nvidia/nemotron-3.5-super-vl:free",
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "liquid/lfm-3-1.7b:free",
+        "nvidia/nemotron-3.5-lightning:free",
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free",
+        "baidu/ernie-5.5-flash-preview:free",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+        "particle-ai/particle-1:free",
+        "recursive/flint-v1.0:free",
+        "openrouter/free",
+        "google/lyria-3-pro-preview",
+        "google/lyria-3-clip-preview",
     ]
 
     device_token: str = "jarvis-dev-token"
@@ -66,7 +74,7 @@ class Settings(BaseSettings):
 
     @property
     def models(self) -> list[str]:
-        """Selectable AI models (>3). The first entry is the default."""
+        """Curated fallback models; live /v1/models uses the ranked OpenRouter catalogue."""
         return list(self.openrouter_models)
 
 
