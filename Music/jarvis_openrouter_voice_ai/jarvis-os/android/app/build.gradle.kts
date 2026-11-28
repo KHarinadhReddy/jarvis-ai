@@ -19,10 +19,10 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Local development defaults. The token is a device-pairing token, never an AI key.
-        // Loopback works for both an emulator and a USB phone through `adb reverse tcp:8000 tcp:8000`.
-        // For Wi-Fi use, set the host's LAN address in Settings instead.
-        buildConfigField("String", "DEFAULT_BACKEND_URL", "\"http://127.0.0.1:8000\"")
+        // Public HTTPS backend for the phone (ngrok tunnel to the FastAPI service).
+        // The token is a device-pairing token, never an AI key.
+        // Emulator fallback: http://10.0.2.2:8000 (host loopback alias, no adb reverse).
+        buildConfigField("String", "DEFAULT_BACKEND_URL", "\"https://leotard-spoiler-iguana.ngrok-free.dev\"")
         buildConfigField("String", "DEFAULT_DEVICE_TOKEN", "\"jarvis-dev-token\"")
     }
 
@@ -33,8 +33,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            buildConfigField("String", "DEFAULT_BACKEND_URL", "\"\"")
-            buildConfigField("String", "DEFAULT_DEVICE_TOKEN", "\"\"")
+            buildConfigField("String", "DEFAULT_BACKEND_URL", "\"https://leotard-spoiler-iguana.ngrok-free.dev\"")
+            buildConfigField("String", "DEFAULT_DEVICE_TOKEN", "\"jarvis-dev-token\"")
         }
     }
 

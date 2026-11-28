@@ -130,8 +130,8 @@ fun DashboardScreen(
 
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
+            // Run voice directly on the home page; do NOT navigate to chat.
             chatViewModel.toggleListening()
-            onNavigate("chat")
         } else {
             HudNotices.show("Microphone permission is required for voice commands.")
         }
@@ -144,8 +144,8 @@ fun DashboardScreen(
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
             if (granted) {
+                // Run voice directly on the home page; do NOT navigate to chat.
                 chatViewModel.toggleListening()
-                onNavigate("chat")
             } else {
                 micPermission.launch(Manifest.permission.RECORD_AUDIO)
             }

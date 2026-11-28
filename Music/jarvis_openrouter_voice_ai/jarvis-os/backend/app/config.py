@@ -22,15 +22,17 @@ class Settings(BaseSettings):
 
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    openrouter_model: str = "deepseek/deepseek-v4.1-flash"
+    openrouter_model: str = "nvidia/nemotron-3.5-super-vl:free"
 
     # More than three selectable AI models. The default is first; the rest are
     # exposed through /v1/models and can be requested per call via the `model` field.
+    # Best FREE OpenRouter models with vision + tools (+reasoning), 3-4 selectable.
+    # Free tier still has daily rate limits (429); can't verify key quota.
     openrouter_models: list[str] = [
-        "nvidia/nemotron-3.5-super-vl:free",
-        "deepseek/deepseek-v4.1-flash",
-        "google/gemini-2.5-flash",
-        "meta-llama/llama-3.3-70b-instruct",
+        "nvidia/nemotron-3.5-super-vl:free",                  # 1M ctx, image+video, tools, reasoning
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", # 256k, image+audio+video, tools, reasoning
+        "google/gemma-4-31b-it:free",                          # 262k, image+video, tools
+        "google/gemma-4-26b-a4b-it:free",                      # 262k, image+video, tools
     ]
 
     device_token: str = "jarvis-dev-token"
