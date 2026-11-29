@@ -21,6 +21,7 @@ async def root() -> dict:
         "docs": "/docs",
         "health": "/v1/health",
         "models": "/models",
+        "calls": "/calls",
     }
 
 
@@ -41,6 +42,14 @@ async def health(
         "tts": "edge-neural",
         "telugu_tts": True,
         "configured": provider.name != "unconfigured",
+        "calls": {
+            "available": settings.livekit_configured,
+            "scope": settings.call_scope,
+            "limitations": settings.call_limitations,
+            "supabase": settings.supabase_configured,
+            "agent": settings.livekit_agent_name,
+            "hud": "/calls",
+        },
     }
 
 

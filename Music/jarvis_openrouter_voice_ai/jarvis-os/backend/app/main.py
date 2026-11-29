@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from .config import get_settings
 from .providers import ProviderError
-from .routes import agent, chat, health, speech, vision
+from .routes import agent, calls, chat, health, speech, vision
 
 settings = get_settings()
 logging.basicConfig(
@@ -22,7 +22,7 @@ log = logging.getLogger("jarvis")
 app = FastAPI(
     title=settings.app_name,
     version=settings.version,
-    description="Authenticated AI, vision, speech, and planning backend for J.A.R.V.I.S. Mobile.",
+    description="Authenticated AI, vision, speech, planning, and free call assistant backend for J.A.R.V.I.S. Mobile.",
 )
 
 if settings.origins:
@@ -30,7 +30,7 @@ if settings.origins:
         CORSMiddleware,
         allow_origins=settings.origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
 
@@ -66,6 +66,7 @@ app.include_router(chat.router)
 app.include_router(vision.router)
 app.include_router(speech.router)
 app.include_router(agent.router)
+app.include_router(calls.router)
 
 
 @app.on_event("startup")
@@ -73,6 +74,10 @@ async def startup() -> None:
     log.info("J.A.R.V.I.S. backend %s online (provider=%s)", settings.version, settings.provider_name)
     if settings.provider_name == "unconfigured":
         log.warning("No AI key configured; chat and vision will return 503. TTS still works.")
+    if settings.livekit_configured:
+        log.info("Free call assistant ready (LiveKit=%s, Supabase=%s)", settings.livekit_url, settings.supabase_configured)
+    else:
+        log.warning("Call APIs are present but LiveKit is unconfigured; /v1/calls/start returns 503.")
 
 
 if __name__ == "__main__":

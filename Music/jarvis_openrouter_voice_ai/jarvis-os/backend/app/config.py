@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -52,6 +53,41 @@ class Settings(BaseSettings):
 
     allow_mock: bool = False
 
+    # Free call assistant. These are cloud project credentials, never AI keys.
+    # The APK receives only a short-lived participant token from /v1/calls/start.
+    livekit_url: str = ""
+    livekit_api_key: str = ""
+    livekit_api_secret: str = ""
+    livekit_webhook_secret: str = ""
+    livekit_agent_name: str = "jarvis-call-agent"
+
+    # Supabase Free is optional. Without it, call state lives in backend memory.
+    supabase_url: str = ""
+    supabase_service_key: str = ""
+
+    call_screening_enabled: bool = False
+    call_language: str = "auto"
+    call_greeting: str = (
+        "Hello, you've reached J.A.R.V.I.S. May I know who's calling and what this is about?"
+    )
+    call_voice_greeting_te: str = (
+        "నమస్కారం, మీరు జే.ఆర్.వి.ఎస్. కి కాల్ చేస్తున్నారు. మీ పేరు మరియు ఉద్దేశ్యం చెప్పగలరా?"
+    )
+    call_primary_model: str = "nvidia/nemotron-3.5-super-vl:free"
+    call_fallback_models: list[str] = [
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "google/gemma-4-31b-it:free",
+        "liquid/lfm-3-1.7b:free",
+    ]
+    call_max_duration_seconds: int = 600
+
+    @field_validator("call_fallback_models", mode="before")
+    @classmethod
+    def _split_models(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
     @property
     def origins(self) -> list[str]:
         return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
@@ -76,6 +112,26 @@ class Settings(BaseSettings):
     def models(self) -> list[str]:
         """Curated fallback models; live /v1/models uses the ranked OpenRouter catalogue."""
         return list(self.openrouter_models)
+
+    @property
+    def livekit_configured(self) -> bool:
+        return bool(self.livekit_url and self.livekit_api_key and self.livekit_api_secret)
+
+    @property
+    def supabase_configured(self) -> bool:
+        return bool(self.supabase_url and self.supabase_service_key)
+
+    @property
+    def call_scope(self) -> list[str]:
+        return ["app-to-app WebRTC", "inbound call screening"]
+
+    @property
+    def call_limitations(self) -> list[str]:
+        return [
+            "No outbound calls to arbitrary phone numbers.",
+            "No guaranteed uptime or SLA on free tiers.",
+            "LiveKit and OpenRouter free limits can temporarily block calls or replies.",
+        ]
 
 
 @lru_cache

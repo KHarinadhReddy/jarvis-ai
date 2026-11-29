@@ -58,6 +58,16 @@ data class ModelInfo(
 )
 
 @Serializable
+data class CallHealth(
+    val available: Boolean = false,
+    val scope: List<String> = emptyList(),
+    val limitations: List<String> = emptyList(),
+    val supabase: Boolean = false,
+    val agent: String = "",
+    val hud: String = "",
+)
+
+@Serializable
 data class HealthInfo(
     val status: String = "unknown",
     val version: String = "",
@@ -69,6 +79,7 @@ data class HealthInfo(
     val tts: String = "",
     val telugu_tts: Boolean = false,
     val configured: Boolean = false,
+    val calls: CallHealth? = null,
 )
 
 @Serializable
@@ -116,6 +127,119 @@ data class VisionResponse(
     val result: VisionAnalysis = VisionAnalysis(),
     val provider: String = "",
     val model: String = "",
+)
+
+@Serializable
+data class CallCapabilities(
+    val livekit: Boolean = false,
+    val supabase: Boolean = false,
+    @SerialName("agent_name") val agentName: String = "",
+    @SerialName("app_calls") val appCalls: Boolean = false,
+    @SerialName("inbound_screening") val inboundScreening: Boolean = false,
+    @SerialName("screening_enabled") val screeningEnabled: Boolean = false,
+    val scope: List<String> = emptyList(),
+    val limitations: List<String> = emptyList(),
+    val models: List<String> = emptyList(),
+)
+
+@Serializable
+data class CallRules(
+    @SerialName("screening_enabled") val screeningEnabled: Boolean = false,
+    val language: String = "auto",
+    val greeting: String = "",
+    @SerialName("voice_greeting_te") val voiceGreetingTe: String = "",
+    @SerialName("unknown_policy") val unknownPolicy: String = "screen_and_take_message",
+    @SerialName("approved_action") val approvedAction: String = "announce_and_connect_app",
+    @SerialName("max_duration_seconds") val maxDurationSeconds: Int = 600,
+    val storage: String = "",
+)
+
+@Serializable
+data class CallRulesRequest(
+    @SerialName("screening_enabled") val screeningEnabled: Boolean? = null,
+    val language: String? = null,
+    val greeting: String? = null,
+    @SerialName("voice_greeting_te") val voiceGreetingTe: String? = null,
+    @SerialName("unknown_policy") val unknownPolicy: String? = null,
+    @SerialName("approved_action") val approvedAction: String? = null,
+    @SerialName("max_duration_seconds") val maxDurationSeconds: Int? = null,
+)
+
+@Serializable
+data class CallContact(
+    val id: String = "",
+    val name: String = "",
+    val phone: String = "",
+    val relation: String = "",
+    val approved: Boolean = true,
+    val notes: String = "",
+)
+
+@Serializable
+data class CallStartRequest(
+    val mode: String = "app",
+    @SerialName("contact_id") val contactId: String? = null,
+    val label: String = "",
+    val subject: String = "",
+    val language: String = "auto",
+)
+
+@Serializable
+data class CallStartResponse(
+    @SerialName("call_id") val callId: String = "",
+    @SerialName("room_name") val roomName: String = "",
+    @SerialName("livekit_url") val livekitUrl: String = "",
+    val token: String = "",
+    val identity: String = "",
+    @SerialName("agent_name") val agentName: String = "",
+    val status: String = "",
+)
+
+@Serializable
+data class CallEvent(
+    val id: String = "",
+    @SerialName("call_id") val callId: String = "",
+    val type: String = "",
+    val role: String = "",
+    val text: String = "",
+    @SerialName("created_at") val createdAt: Long = 0,
+)
+
+@Serializable
+data class CallLog(
+    val id: String = "",
+    @SerialName("room_name") val roomName: String = "",
+    val mode: String = "",
+    val status: String = "",
+    val direction: String = "",
+    @SerialName("contact_name") val contactName: String = "",
+    val subject: String = "",
+    @SerialName("started_at") val startedAt: Long = 0,
+    @SerialName("ended_at") val endedAt: Long? = null,
+    @SerialName("duration_seconds") val durationSeconds: Int = 0,
+)
+
+@Serializable
+data class ApiError(val detail: String = "")
+
+@Serializable
+data class EndCallRequest(val reason: String = "ended by user")
+
+@Serializable
+data class CallContactsResponse(val contacts: List<CallContact> = emptyList())
+
+@Serializable
+data class CallContactResponse(val contact: CallContact = CallContact())
+
+@Serializable
+data class CallHistoryResponse(val calls: List<CallLog> = emptyList())
+
+@Serializable
+data class CallEventRequest(
+    @SerialName("call_id") val callId: String,
+    val type: String,
+    val role: String = "",
+    val text: String = "",
 )
 
 class ApiException(message: String, val code: Int = 0) : Exception(message)

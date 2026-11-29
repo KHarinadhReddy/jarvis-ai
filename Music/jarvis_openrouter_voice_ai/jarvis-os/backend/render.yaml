@@ -22,3 +22,16 @@ services:
         value: "false"
       - key: ALLOWED_ORIGINS
         value: ""
+      # Free call assistant. Fill these in Render to enable /v1/calls/start.
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: LIVEKIT_AGENT_NAME
+        value: jarvis-call-agent
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false

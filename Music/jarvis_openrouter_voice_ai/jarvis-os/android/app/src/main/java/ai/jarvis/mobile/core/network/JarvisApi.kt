@@ -2,6 +2,7 @@ package ai.jarvis.mobile.core.network
 
 import ai.jarvis.mobile.core.data.SettingsStore
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -18,6 +19,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 
 class JarvisApi(
     private val settingsStore: SettingsStore,
@@ -201,6 +204,178 @@ class JarvisApi(
         } catch (error: IOException) {
             throw ApiException("Vision backend unreachable: ${error.message}")
         }
+    }
+
+    suspend fun callCapabilities(): CallCapabilities = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url("${baseUrl()}/v1/calls/capabilities").get().build()
+        try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body.string()
+                if (!response.isSuccessful) throw ApiException("Call capability check failed (HTTP ${response.code})", response.code)
+                json.decodeFromString(CallCapabilities.serializer(), body)
+            }
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw ApiException("Cannot reach the call backend: ${error.message}")
+        }
+    }
+
+    suspend fun callRules(): CallRules = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url("${baseUrl()}/v1/calls/rules").header("Authorization", authHeader()).get().build()
+        try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body.string()
+                if (!response.isSuccessful) throw ApiException("Call rules failed (HTTP ${response.code}): ${body.take(200)}", response.code)
+                json.decodeFromString(CallRules.serializer(), body)
+            }
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw ApiException("Call rules unreachable: ${error.message}")
+        }
+    }
+
+    suspend fun saveCallRules(request: CallRulesRequest): CallRules = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(CallRulesRequest.serializer(), request)
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+        val httpRequest = Request.Builder()
+            .url("${baseUrl()}/v1/calls/rules")
+            .header("Authorization", authHeader())
+            .put(body)
+            .build()
+        try {
+            client.newCall(httpRequest).execute().use { response ->
+                val raw = response.body.string()
+                if (!response.isSuccessful) throw ApiException("Saving call rules failed (HTTP ${response.code}): ${raw.take(200)}", response.code)
+                json.decodeFromString(CallRules.serializer(), raw)
+            }
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw ApiException("Saving call rules failed: ${error.message}")
+        }
+    }
+
+    suspend fun callContacts(): List<CallContact> = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url("${baseUrl()}/v1/calls/contacts").header("Authorization", authHeader()).get().build()
+        try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body.string()
+                if (!response.isSuccessful) throw ApiException("Contacts failed (HTTP ${response.code})", response.code)
+                json.decodeFromString(CallContactsResponse.serializer(), body).contacts
+            }
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw ApiException("Contacts unreachable: ${error.message}")
+        }
+    }
+
+    suspend fun saveCallContact(contact: CallContact): CallContact = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(CallContact.serializer(), contact)
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder()
+            .url("${baseUrl()}/v1/calls/contacts")
+            .header("Authorization", authHeader())
+            .post(body)
+            .build()
+        try {
+            client.newCall(request).execute().use { response ->
+                val raw = response.body.string()
+                if (!response.isSuccessful) throw ApiException("Saving contact failed (HTTP ${response.code}): ${raw.take(200)}", response.code)
+                json.decodeFromString(CallContactResponse.serializer(), raw).contact
+            }
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw ApiException("Saving contact failed: ${error.message}")
+        }
+    }
+
+    suspend fun startCall(request: CallStartRequest): CallStartResponse = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(CallStartRequest.serializer(), request)
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+        val httpRequest = Request.Builder()
+            .url("${baseUrl()}/v1/calls/start")
+            .header("Authorization", authHeader())
+            .post(body)
+            .build()
+        try {
+            client.newCall(httpRequest).execute().use { response ->
+                val raw = response.body.string()
+                if (!response.isSuccessful) {
+                    val detail = runCatching { json.decodeFromString(ApiError.serializer(), raw).detail }
+                        .getOrDefault(raw.take(300))
+                    throw ApiException(detail, response.code)
+                }
+                json.decodeFromString(CallStartResponse.serializer(), raw)
+            }
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw ApiException("Starting the call failed: ${error.message}")
+        }
+    }
+
+    suspend fun endCall(callId: String, reason: String = "ended by user") = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(EndCallRequest.serializer(), EndCallRequest(reason))
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder()
+            .url("${baseUrl()}/v1/calls/${URLEncoder.encode(callId, "UTF-8")}/end")
+            .header("Authorization", authHeader())
+            .post(body)
+            .build()
+        try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw ApiException("Ending call failed (HTTP ${response.code})", response.code)
+            }
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw ApiException("Ending call failed: ${error.message}")
+        }
+    }
+
+    suspend fun callHistory(limit: Int = 25): List<CallLog> = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("${baseUrl()}/v1/calls?limit=$limit")
+            .header("Authorization", authHeader())
+            .get()
+            .build()
+        try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body.string()
+                if (!response.isSuccessful) throw ApiException("Call history failed (HTTP ${response.code})", response.code)
+                json.decodeFromString(CallHistoryResponse.serializer(), body).calls
+            }
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw ApiException("Call history unreachable: ${error.message}")
+        }
+    }
+
+    fun callEventStream(token: String): Flow<CallEvent> = callbackFlow {
+        val base = baseUrl()
+        val socketBase = when {
+            base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
+            base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
+            else -> base
+        }
+        val url = "$socketBase/ws/calls?token=${URLEncoder.encode(token, "UTF-8")}"
+        val socket = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val event = runCatching { json.decodeFromString(CallEvent.serializer(), text) }.getOrNull() ?: return
+                trySend(event)
+            }
+
+            override fun onFailure(webSocket: WebSocket, error: Throwable, response: Response?) {
+                trySend(CallEvent(type = "error", text = "Call event stream failed: ${error.message ?: "network error"}"))
+                close()
+            }
+        })
+        awaitClose { socket.close(1000, "closed") }
     }
 
     companion object {

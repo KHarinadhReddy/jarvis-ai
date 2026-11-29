@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
@@ -49,6 +50,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import ai.jarvis.mobile.JarvisApp
 import ai.jarvis.mobile.core.data.JarvisSettings
+import ai.jarvis.mobile.ui.call.CallScreen
+import ai.jarvis.mobile.ui.call.CallViewModel
 import ai.jarvis.mobile.ui.chat.ChatScreen
 import ai.jarvis.mobile.ui.chat.ChatViewModel
 import ai.jarvis.mobile.ui.components.HudBackground
@@ -79,6 +82,7 @@ private data class Destination(
 private val destinations = listOf(
     Destination("dashboard", "Bridge", Icons.Filled.Home),
     Destination("chat", "Link", Icons.Filled.GraphicEq),
+    Destination("calls", "Calls", Icons.Filled.Call),
     Destination("control", "Control", Icons.Filled.Tune),
     Destination("vision", "Optics", Icons.Filled.CameraAlt),
     Destination("vault", "Vault", Icons.Filled.Storage),
@@ -146,6 +150,12 @@ fun JarvisRoot(app: JarvisApp) {
                         viewModel = chatViewModel,
                         bottomPadding = innerPadding,
                     )
+                }
+                composable("calls") {
+                    val viewModel: CallViewModel = viewModel(
+                        factory = viewModelFactory { initializer { CallViewModel(app) } },
+                    )
+                    CallScreen(viewModel = viewModel, bottomPadding = innerPadding)
                 }
                 composable("control") {
                     val viewModel: ControlViewModel = viewModel(

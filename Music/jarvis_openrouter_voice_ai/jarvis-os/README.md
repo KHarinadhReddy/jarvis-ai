@@ -11,7 +11,8 @@ This is **not** a replacement Android OS. It is an Android application that can 
 ```
 jarvis-os/
   android/                  Kotlin + Jetpack Compose app (package ai.jarvis.mobile)
-  backend/                  FastAPI gateway that holds all AI keys
+  backend/                  FastAPI gateway that holds all AI keys and call APIs
+  call_agent/               LiveKit Agent worker (STT → LLM → TTS), no keys in APK
   docs/screenshots/         Captured emulator screens
   README.md                 This file
 ```
@@ -224,6 +225,38 @@ Every tool maps to a real Android API. Results are reported exactly as they happ
 **Confirmation before execution:** `phone_call`, `phone_sms`, and `calendar_create` show a dialog before the action runs, in both the local parser path and the LLM tool path. Cancelling produces “Cancelled. I did not perform that action.”
 
 **What Android does not allow:** a normal app cannot silently toggle Wi-Fi, Bluetooth, or mobile data. J.A.R.V.I.S. opens the system panel instead of pretending. The AccessibilityService is optional, user-enabled, declares `canRetrieveWindowContent="false"`, and is used only for global actions.
+
+---
+
+## Free call assistant
+
+A human-sounding J.A.R.V.I.S. call screen is available from the **Calls** tab in the app
+and at `/calls` on the backend. It runs entirely on free tiers: LiveKit Cloud WebRTC,
+Supabase Free (optional), and OpenRouter free models. **No AI key is in the APK** — the
+phone receives only a short-lived participant token from the backend.
+
+| Piece | Where it runs | Job |
+|---|---|---|
+| FastAPI `/v1/calls/*` | backend | Rules, approved contacts, tokens, logs, signed webhooks, `/calls` HUD |
+| LiveKit Agent worker | separate cloud VM | STT → LLM → TTS, barge-in, turn detection, tools, transcripts |
+| Android **Calls** tab / web `/calls` | phone / browser | Start/end app calls, mic, screening rules, contacts, live conversation |
+
+Call flow: greet → ask who is calling → ask purpose → check approved contacts →
+take a message or announce → end politely. Telugu and English are detected from the
+script the caller actually uses. Actions come from real rules/contacts; the agent never
+invents a name, a delivery confirmation, or a confidence score.
+
+**Free scope (no exceptions):**
+
+- App-to-app WebRTC calls and inbound **screening only**.
+- No arbitrary outbound phone calls, no SIP/PSTN transfer, no fake rooms.
+- No uptime/SLA guarantee; free-tier `429`s can block replies temporarily.
+- LiveKit credentials are required. Without them `/v1/calls/start` returns `503`.
+- Supabase is optional; without it, state is memory-only and resets on restart.
+- Background microphone stays off; it is live only while a call is active.
+
+Setup: see `backend/STANDALONE.md` → "Free call assistant" for the exact backend and
+worker environment variables, the Supabase schema, and verification commands.
 
 ---
 

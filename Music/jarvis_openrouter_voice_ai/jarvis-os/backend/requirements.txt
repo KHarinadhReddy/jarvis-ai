@@ -9,3 +9,4 @@ edge-tts>=7.2,<8.0
 pytest>=8.4,<9.0
 pytest-asyncio>=1.2,<2.0
 respx>=0.22,<1.0
+livekit-api>=1.2.2,<2.0.0
