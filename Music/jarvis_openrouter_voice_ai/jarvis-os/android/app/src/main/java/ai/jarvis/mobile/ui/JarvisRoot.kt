@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +96,13 @@ fun JarvisRoot(app: JarvisApp) {
     val navController = rememberNavController()
     val settings by app.container.settingsStore.settings
         .collectAsStateWithLifecycle(initialValue = JarvisSettings())
+    val openCalls by app.container.openCalls.collectAsStateWithLifecycle(initialValue = false)
+
+    LaunchedEffect(openCalls) {
+        if (openCalls) {
+            navController.navigate("calls") { launchSingleTop = true }
+        }
+    }
 
     // One shared chat engine: the dashboard and the chat screen must not run
     // two collectors against the same microphone session.

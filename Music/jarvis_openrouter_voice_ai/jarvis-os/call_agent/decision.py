@@ -278,20 +278,43 @@ def ended_by_time(started_at: int, max_seconds: int, now: int | None = None) -> 
     return int(now if now is not None else time.time()) - int(started_at) >= int(max_seconds)
 
 
-def build_instructions(rules: dict[str, Any], contacts: list[dict[str, Any]]) -> str:
+def build_instructions(
+    rules: dict[str, Any],
+    contacts: list[dict[str, Any]],
+    context: dict[str, Any] | None = None,
+) -> str:
+    context = context or {}
     approved = ", ".join(str(item.get("name") or item.get("phone")) for item in contacts if item.get("approved")) or "none"
     greeting = greeting_for(rules).reply
-    return (
-        "You are J.A.R.V.I.S., a calm human-sounding phone assistant. "
-        "Speak in short natural sentences, allow interruptions, and never claim actions you did not perform. "
-        "First greet, then learn who is calling, then ask the purpose. "
-        f"Use this greeting exactly once: {greeting}. "
-        f"Approved contacts for this local user: {approved}. "
-        f"Unknown caller policy: {rules.get('unknown_policy', 'screen_and_take_message')}. "
-        f"Approved contact action: {rules.get('approved_action', 'announce_and_connect_app')}. "
-        "You cannot dial normal phone numbers. If a caller needs a transfer, say that only app-to-app calls can be connected. "
-        "Reply in the same language as the caller, English or Telugu. "
-        "Never invent names, facts, confidence scores, messages, or successful deliveries. "
-        "Use the provided tools for rules, contacts, messages, and decisions. "
-        "End naturally when the caller says goodbye."
+    purpose = str(context.get("purpose") or "").strip()
+    contact = context.get("contact") if isinstance(context.get("contact"), dict) else {}
+    expected = str(contact.get("name") or "").strip()
+    record = bool(context.get("record", False))
+    parts = [
+        "You are J.A.R.V.I.S., a calm human-sounding phone assistant. ",
+        "Speak in short natural sentences, allow interruptions, and never claim actions you did not perform. ",
+    ]
+    if purpose:
+        parts.append(
+            f"This app-to-app call was requested for this purpose: {purpose[:300]}. "
+            "Do not ask the caller for the purpose again unless it is unclear. "
+        )
+        if expected:
+            parts.append(f"The expected app participant is {expected[:120]}. Do not claim a phone call was dialed. ")
+    else:
+        parts.append("First greet, then learn who is calling, then ask the purpose. ")
+    parts.extend(
+        [
+            f"Use this greeting exactly once: {greeting}. ",
+            f"Approved contacts for this local user: {approved}. ",
+            f"Unknown caller policy: {rules.get('unknown_policy', 'screen_and_take_message')}. ",
+            f"Approved contact action: {rules.get('approved_action', 'announce_and_connect_app')}. ",
+            "You cannot dial normal phone numbers. If a caller needs a transfer, say that only app-to-app calls can be connected. ",
+            f"Recording is {'enabled because the user explicitly consented' if record else 'off for this call'}. ",
+            "Reply in the same language as the caller, English or Telugu. ",
+            "Never invent names, facts, confidence scores, messages, or successful deliveries. ",
+            "Use the provided tools for rules, contacts, messages, and decisions. ",
+            "End naturally when the caller says goodbye.",
+        ]
     )
+    return "".join(parts)

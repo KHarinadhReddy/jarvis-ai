@@ -182,6 +182,23 @@ data class CallStartRequest(
     val label: String = "",
     val subject: String = "",
     val language: String = "auto",
+    val record: Boolean = false,
+    val invite: Boolean = false,
+)
+
+@Serializable
+data class CallInvite(
+    val url: String = "",
+    val token: String = "",
+    val identity: String = "",
+    @SerialName("call_id") val callId: String = "",
+    @SerialName("room_name") val roomName: String = "",
+    @SerialName("livekit_url") val livekitUrl: String = "",
+    @SerialName("contact_name") val contactName: String = "",
+    val subject: String = "",
+    val record: Boolean = false,
+    @SerialName("expires_in") val expiresIn: Int = 0,
+    val note: String = "",
 )
 
 @Serializable
@@ -193,6 +210,26 @@ data class CallStartResponse(
     val identity: String = "",
     @SerialName("agent_name") val agentName: String = "",
     val status: String = "",
+    val record: Boolean = false,
+    val invite: CallInvite? = null,
+)
+
+@Serializable
+data class CallRecordingSummary(
+    val enabled: Boolean = false,
+    val consent: String = "",
+)
+
+@Serializable
+data class CallSummary(
+    @SerialName("call_id") val callId: String = "",
+    @SerialName("contact_name") val contactName: String = "",
+    val purpose: String = "",
+    val status: String = "",
+    @SerialName("duration_seconds") val durationSeconds: Int = 0,
+    val recording: CallRecordingSummary = CallRecordingSummary(),
+    val explanation: String = "",
+    val note: String = "",
 )
 
 @Serializable
@@ -203,6 +240,7 @@ data class CallEvent(
     val role: String = "",
     val text: String = "",
     @SerialName("created_at") val createdAt: Long = 0,
+    val data: JsonElement? = null,
 )
 
 @Serializable

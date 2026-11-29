@@ -94,3 +94,15 @@ def test_instructions_do_not_claim_phone_dialing():
     instructions = build_instructions(RULES, CONTACTS)
     assert "cannot dial normal phone numbers" in instructions
     assert "Never invent" in instructions
+
+
+def test_instructions_use_real_call_context():
+    context = {
+        "purpose": "Discuss the Friday schedule",
+        "contact": {"name": "Asha Rao"},
+        "record": True,
+    }
+    instructions = build_instructions(RULES, CONTACTS, context)
+    assert "Discuss the Friday schedule" in instructions
+    assert "expected app participant is Asha Rao" in instructions
+    assert "explicitly consented" in instructions

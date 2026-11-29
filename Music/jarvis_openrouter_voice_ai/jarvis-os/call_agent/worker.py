@@ -54,14 +54,14 @@ def _auth_headers() -> dict[str, str]:
 
 
 async def backend_get(path: str) -> dict[str, Any]:
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=30.0) as client:
         response = await client.get(f"{BACKEND_URL}{path}", headers=_auth_headers())
         response.raise_for_status()
         return response.json()
 
 
 async def backend_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=30.0) as client:
         response = await client.post(f"{BACKEND_URL}{path}", headers=_auth_headers(), json=payload)
         response.raise_for_status()
         return response.json()
@@ -82,29 +82,57 @@ async def report_event(call_id: str, event_type: str, text: str = "", role: str 
             },
         )
     except Exception as exc:
-        log.warning("Could not report %s to backend: %s", event_type, exc)
+        log.warning(
+            "Could not report %s to backend: %s",
+            event_type,
+            f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__,
+        )
+
+
+def _log_report_done(done: asyncio.Task[None], event_type: str) -> None:
+    if done.cancelled():
+        return
+    error = done.exception()
+    if error is None:
+        log.debug("event task %s finished", event_type)
+    else:
+        log.warning("event task %s failed: %s: %s", event_type, type(error).__name__, error)
 
 
 def safe_report(call_id: str, event_type: str, text: str = "", role: str = "", data: dict[str, Any] | None = None) -> None:
     task = asyncio.create_task(report_event(call_id, event_type, text, role, data))
-    task.add_done_callback(
-        lambda done: log.debug("event task %s finished", event_type)
-        if not done.cancelled() and done.exception() is None
-        else log.warning("event task %s failed: %s", event_type, done.exception())
-    )
+    task.add_done_callback(lambda done: _log_report_done(done, event_type))
 
 
-def room_call_id(ctx: JobContext) -> str:
+def room_metadata(ctx: JobContext) -> dict[str, Any]:
+    """Read call metadata from room or dispatch metadata, without inventing values."""
     for source in (getattr(ctx.room, "metadata", None), getattr(getattr(ctx, "job", None), "metadata", None)):
         if not source:
             continue
         try:
             value = json.loads(str(source))
-            if isinstance(value, dict) and value.get("call_id"):
-                return str(value["call_id"])
+            if isinstance(value, dict):
+                return value
         except (TypeError, ValueError):
             continue
-    return ""
+    return {}
+
+
+def room_call_id(ctx: JobContext) -> str:
+    return str(room_metadata(ctx).get("call_id") or "")
+
+
+def call_context(ctx: JobContext) -> dict[str, Any]:
+    metadata = room_metadata(ctx)
+    contact = metadata.get("contact")
+    return {
+        "mode": str(metadata.get("mode") or "app"),
+        "language": str(metadata.get("language") or "auto"),
+        "purpose": str(metadata.get("purpose") or metadata.get("subject") or "").strip(),
+        "contact": contact if isinstance(contact, dict) else {},
+        "record": bool(metadata.get("record", False)),
+        "recording_consent": str(metadata.get("recording_consent") or "not_requested"),
+    }
 
 
 def _create_openrouter_llm():
@@ -150,26 +178,43 @@ def build_llm():
 
 
 class JarvisCallAgent(Agent):
-    def __init__(self, call_id: str, rules: dict[str, Any], contacts: list[dict[str, Any]], ctx: JobContext) -> None:
+    def __init__(
+        self,
+        call_id: str,
+        rules: dict[str, Any],
+        contacts: list[dict[str, Any]],
+        ctx: JobContext,
+        context: dict[str, Any] | None = None,
+    ) -> None:
         self.call_id = call_id
         self.rules = rules
         self.contacts = contacts
         self.ctx = ctx
+        self.context = context or {}
+        self.purpose = str(self.context.get("purpose") or "").strip()
         self.turn_count = 0
         super().__init__(
-            instructions=build_instructions(rules, contacts),
+            instructions=build_instructions(rules, contacts, self.context),
             tools=[EndCallTool()],
         )
 
     async def on_enter(self) -> None:
-        language = str(self.rules.get("language") or "en-IN")
+        language = str(self.context.get("language") or self.rules.get("language") or "en-IN")
         greeting = greeting_for(self.rules, language)
         safe_report(self.call_id, "call_status", role="system", data={"status": "active"})
         safe_report(self.call_id, "decision", role="jarvis", text=greeting.reply, data=greeting.to_dict())
-        self.session.say(greeting.reply)
-        self.session.generate_reply(
-            instructions="Ask the caller for their name and the purpose of the call in one short sentence."
-        )
+        if self.purpose:
+            opening = f"{greeting.reply} I understand this call is about {self.purpose[:300]}. Let's begin."
+            self.session.say(opening)
+            safe_report(self.call_id, "agent_speech", opening, role="jarvis")
+            self.session.generate_reply(
+                instructions="Continue this app-to-app call briefly using the known purpose. Do not ask for the purpose again."
+            )
+        else:
+            self.session.say(greeting.reply)
+            self.session.generate_reply(
+                instructions="Ask the caller for their name and the purpose of the call in one short sentence."
+            )
 
     @function_tool
     async def get_call_rules(self, context: RunContext) -> str:
@@ -233,6 +278,8 @@ server = AgentServer()
 async def entrypoint(ctx: JobContext) -> None:
     ctx.log_context_fields = {"room": ctx.room.name}
     call_id = room_call_id(ctx)
+    context = call_context(ctx)
+    record = bool(context.get("record", False))
 
     rules: dict[str, Any] = {}
     contacts: list[dict[str, Any]] = []
@@ -318,7 +365,22 @@ async def entrypoint(ctx: JobContext) -> None:
 
     ctx.add_shutdown_callback(shutdown)
 
-    await session.start(agent=JarvisCallAgent(call_id, rules, contacts, ctx), room=ctx.room)
+    safe_report(
+        call_id,
+        "recording_status",
+        role="system",
+        data={
+            "enabled": record,
+            "consent": "explicit" if record else "not_requested",
+        },
+    )
+    # LiveKit Agents 1.9 defaults record=True; keep it explicit so an app call
+    # is never recorded unless the user consented in the request metadata.
+    await session.start(
+        agent=JarvisCallAgent(call_id, rules, contacts, ctx, context),
+        room=ctx.room,
+        record=record,
+    )
 
     max_seconds = int(rules.get("max_duration_seconds") or 600)
     if max_seconds > 0 and call_id:

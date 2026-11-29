@@ -356,6 +356,29 @@ class JarvisApi(
         }
     }
 
+    suspend fun callSummary(callId: String): CallSummary = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("${baseUrl()}/v1/calls/${URLEncoder.encode(callId, "UTF-8")}/summary")
+            .header("Authorization", authHeader())
+            .get()
+            .build()
+        try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body.string()
+                if (!response.isSuccessful) {
+                    val detail = runCatching { json.decodeFromString(ApiError.serializer(), body).detail }
+                        .getOrDefault(body.take(300))
+                    throw ApiException(detail, response.code)
+                }
+                json.decodeFromString(CallSummary.serializer(), body)
+            }
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw ApiException("Call summary unreachable: ${error.message}")
+        }
+    }
+
     fun callEventStream(token: String): Flow<CallEvent> = callbackFlow {
         val base = baseUrl()
         val socketBase = when {

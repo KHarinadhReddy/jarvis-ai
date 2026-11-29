@@ -8,6 +8,7 @@ import time
 import uuid
 from datetime import timedelta
 from typing import Any, Literal
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -49,6 +50,8 @@ class StartCallIn(BaseModel):
     label: str = Field(default="", max_length=120)
     subject: str = Field(default="", max_length=300)
     language: str = Field(default="auto", max_length=40)
+    record: bool = False
+    invite: bool = False
 
 
 class EventIn(BaseModel):
@@ -69,6 +72,32 @@ def _livekit_http_url(url: str) -> str:
     if url.startswith("ws://"):
         return "http://" + url[5:]
     return url
+
+
+def _participant_token(
+    settings: Settings,
+    *,
+    identity: str,
+    name: str,
+    room_name: str,
+    ttl_seconds: int = 3600,
+) -> str:
+    """Mint a short-lived participant token. Cloud credentials stay server-side."""
+    grants = lk_api.VideoGrants(
+        room_join=True,
+        room=room_name,
+        can_publish=True,
+        can_subscribe=True,
+        can_publish_data=True,
+    )
+    return (
+        lk_api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
+        .with_identity(identity)
+        .with_name(name[:120] or "J.A.R.V.I.S. user")
+        .with_grants(grants)
+        .with_ttl(timedelta(seconds=max(60, min(ttl_seconds, 3600))))
+        .to_jwt()
+    )
 
 
 def _capabilities(settings: Settings) -> dict[str, Any]:
@@ -96,6 +125,114 @@ def _decoded_metadata(raw: Any) -> dict[str, Any]:
         return value if isinstance(value, dict) else {}
     except (TypeError, ValueError):
         return {}
+
+
+def build_invite_url(
+    *,
+    call_id: str,
+    room_name: str,
+    livekit_url: str,
+    token: str,
+    identity: str,
+    contact_name: str,
+    subject: str,
+    record: bool,
+) -> str:
+    """Deep link for another installed app to join the same WebRTC room.
+
+    The participant token is placed in the fragment, not the query string, so
+    ordinary proxy access logs do not capture it. It is still a bearer secret:
+    share the link only with the intended person.
+    """
+    query = urlencode(
+        {
+            "room": room_name,
+            "url": livekit_url,
+            "identity": identity,
+            "name": contact_name[:120],
+            "subject": subject[:300],
+            "record": "1" if record else "0",
+        },
+        quote_via=quote,
+    )
+    return f"jarvis://call/{call_id}?{query}#token={quote(token, safe='')}"
+
+
+def build_call_summary(call: dict[str, Any], events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Explain a call using only stored metadata and recorded events."""
+    metadata = _decoded_metadata(call.get("metadata"))
+    raw_contact = metadata.get("contact")
+    contact = raw_contact if isinstance(raw_contact, dict) else {}
+    contact_name = str(
+        call.get("contact_name")
+        or contact.get("name")
+        or metadata.get("contact_name")
+        or ""
+    ).strip()
+    purpose = str(
+        call.get("subject")
+        or metadata.get("purpose")
+        or metadata.get("subject")
+        or ""
+    ).strip()
+    status = str(call.get("status") or "unknown").strip()
+    duration = int(call.get("duration_seconds") or 0)
+    record = bool(metadata.get("record", False))
+    consent = str(metadata.get("recording_consent") or ("explicit" if record else "not_requested"))
+
+    transcript = [
+        {
+            "type": str(event.get("type") or ""),
+            "role": str(event.get("role") or ""),
+            "text": str(event.get("text") or "").strip()[:500],
+            "at": event.get("created_at"),
+        }
+        for event in events
+        if str(event.get("type") or "") in {"user_speech", "agent_speech", "message"}
+        and str(event.get("text") or "").strip()
+    ]
+    decisions = [
+        {
+            "action": str((event.get("data") or {}).get("action") or event.get("type") or ""),
+            "reason": str(event.get("text") or (event.get("data") or {}).get("reason") or ""),
+            "at": event.get("created_at"),
+        }
+        for event in events
+        if str(event.get("type") or "") == "decision"
+    ]
+
+    lines = [
+        f"Call with {contact_name or 'an unnamed app participant'} ended with status: {status}.",
+        f"Purpose given before the call: {purpose or 'none was provided'}.",
+        f"Recorded duration: {duration} seconds.",
+    ]
+    if transcript:
+        lines.append("Last recorded words:")
+        lines.extend(
+            f"- {item['role'] or item['type']}: {item['text']}" for item in transcript[-5:]
+        )
+    else:
+        lines.append("No speech was recorded for this call.")
+    if decisions:
+        lines.append(f"Backend recorded {len(decisions)} decision event(s).")
+    lines.append(
+        "Recording was enabled by explicit consent."
+        if record
+        else "Recording stayed off because consent was not given."
+    )
+
+    return {
+        "call_id": str(call.get("id") or ""),
+        "contact_name": contact_name,
+        "purpose": purpose,
+        "status": status,
+        "duration_seconds": duration,
+        "recording": {"enabled": record, "consent": consent},
+        "transcript": transcript[-20:],
+        "decisions": decisions[-20:],
+        "explanation": "\n".join(lines),
+        "note": "Generated from call metadata and stored events only. No AI claims are added.",
+    }
 
 
 async def _find_call_by_room(store: Any, room_name: str) -> dict[str, Any] | None:
@@ -205,6 +342,10 @@ async def start_call(
         "owner_id": "local-device",
         "language": request.language,
         "subject": request.subject,
+        "purpose": request.subject,
+        "record": bool(request.record),
+        "recording_consent": "explicit" if request.record else "not_requested",
+        "invite": bool(request.invite),
         "rules": rules,
         "contact": contact or {},
     }
@@ -241,21 +382,44 @@ async def start_call(
         )
 
     identity = f"jarvis-user-{call_id[:8]}"
-    grants = lk_api.VideoGrants(
-        room_join=True,
-        room=room_name,
-        can_publish=True,
-        can_subscribe=True,
-        can_publish_data=True,
+    token = _participant_token(
+        settings,
+        identity=identity,
+        name=request.label or "J.A.R.V.I.S. user",
+        room_name=room_name,
     )
-    token = (
-        lk_api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
-        .with_identity(identity)
-        .with_name(request.label or "J.A.R.V.I.S. user")
-        .with_grants(grants)
-        .with_ttl(timedelta(seconds=3600))
-        .to_jwt()
-    )
+    invite_data: dict[str, Any] | None = None
+    if request.invite:
+        invite_identity = f"jarvis-guest-{call_id[:8]}"
+        invite_token = _participant_token(
+            settings,
+            identity=invite_identity,
+            name=(contact or {}).get("name") or request.label or "J.A.R.V.I.S. guest",
+            room_name=room_name,
+        )
+        invite_name = str((contact or {}).get("name") or request.label or "J.A.R.V.I.S. guest")
+        invite_data = {
+            "url": build_invite_url(
+                call_id=call_id,
+                room_name=room_name,
+                livekit_url=settings.livekit_url,
+                token=invite_token,
+                identity=invite_identity,
+                contact_name=invite_name,
+                subject=request.subject,
+                record=bool(request.record),
+            ),
+            "token": invite_token,
+            "identity": invite_identity,
+            "call_id": call_id,
+            "room_name": room_name,
+            "livekit_url": settings.livekit_url,
+            "contact_name": invite_name,
+            "subject": request.subject,
+            "record": bool(request.record),
+            "expires_in": 3600,
+            "note": "Share only with the intended person. The participant token is a bearer secret.",
+        }
 
     try:
         async with lk_api.LiveKitAPI(
@@ -294,9 +458,17 @@ async def start_call(
         "identity": identity,
         "agent_name": settings.livekit_agent_name,
         "status": "ready",
+        "record": bool(request.record),
+        "invite": invite_data,
         "note": "App-to-app WebRTC call. The agent joins through the room dispatch.",
     }
-    await _publish({"type": "call_status", "call_id": call_id, "data": {"status": "ready"}})
+    await _publish(
+        {
+            "type": "call_status",
+            "call_id": call_id,
+            "data": {"status": "ready", "invite_ready": invite_data is not None},
+        }
+    )
     return payload
 
 
@@ -332,6 +504,20 @@ async def call_event_list(
 ) -> dict[str, Any]:
     store = get_call_store()
     return {"call_id": call_id, "events": await store.list_events(call_id, limit)}
+
+
+@router.get("/v1/calls/{call_id}/summary")
+async def call_summary(
+    call_id: str,
+    _: str = Depends(require_device),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    store = get_call_store()
+    call = await store.get_call(call_id)
+    if call is None:
+        raise HTTPException(status_code=404, detail="Call not found")
+    events = await store.list_events(call_id, 200)
+    return build_call_summary(call, events)
 
 
 @router.post("/v1/calls/events")
