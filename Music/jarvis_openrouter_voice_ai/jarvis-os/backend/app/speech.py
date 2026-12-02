@@ -159,9 +159,9 @@ def plan_speech(
         if match:
             base_rate = int(match.group(1))
     elif is_indic(language):
-        base_rate = -10
-    else:
         base_rate = -6
+    else:
+        base_rate = -3
     base_pitch = 0
     if pitch:
         match = re.match(r"([+-]?\d+)", pitch)

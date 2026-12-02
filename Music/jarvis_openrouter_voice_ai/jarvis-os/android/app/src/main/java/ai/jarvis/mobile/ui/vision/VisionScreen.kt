@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.CircularProgressIndicator
@@ -105,6 +106,8 @@ fun VisionScreen(
     var cameraError by remember { mutableStateOf<String?>(null) }
     var zoomRatio by remember { mutableStateOf(1f) }
     var zoomMax by remember { mutableStateOf(8f) }
+    var useFrontCamera by remember { mutableStateOf(false) }
+    val previewViewState = remember { mutableStateOf<PreviewView?>(null) }
 
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasCamera = granted
@@ -185,6 +188,29 @@ fun VisionScreen(
         control.setZoomRatio(next)
     }
 
+    LaunchedEffect(hasCamera, useFrontCamera, cameraProvider) {
+        val provider = cameraProvider
+        val preview = previewViewState.value
+        if (!hasCamera || provider == null || preview == null) return@LaunchedEffect
+        runCatching {
+            provider.unbindAll()
+            val newPreview = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+            val capture = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .build()
+            imageCapture = capture
+            val camera = provider.bindToLifecycle(
+                lifecycleOwner,
+                if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA,
+                newPreview,
+                capture,
+            )
+            cameraControl = camera.cameraControl
+        }.onFailure {
+            cameraError = "Camera could not start: ${it.message}"
+        }
+    }
+
     val scrollState = rememberScrollState()
     LaunchedEffect(ui.result) {
         if (ui.result != null) {
@@ -229,34 +255,9 @@ fun VisionScreen(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { viewContext ->
-                        val previewView = PreviewView(viewContext).apply {
+                        PreviewView(viewContext).apply {
                             scaleType = PreviewView.ScaleType.FILL_CENTER
-                        }
-                        val future = ProcessCameraProvider.getInstance(viewContext)
-                        future.addListener({
-                            runCatching {
-                                val provider = future.get()
-                                cameraProvider = provider
-                                val preview = Preview.Builder().build().also {
-                                    it.setSurfaceProvider(previewView.surfaceProvider)
-                                }
-                                val capture = ImageCapture.Builder()
-                                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                                    .build()
-                                imageCapture = capture
-                                provider.unbindAll()
-                                val camera = provider.bindToLifecycle(
-                                    lifecycleOwner,
-                                    CameraSelector.DEFAULT_BACK_CAMERA,
-                                    preview,
-                                    capture,
-                                )
-                                cameraControl = camera.cameraControl
-                            }.onFailure {
-                                cameraError = "Camera could not start: ${it.message}"
-                            }
-                        }, ContextCompat.getMainExecutor(viewContext))
-                        previewView
+                        }.also { previewViewState.value = it }
                     },
                 )
                 CameraOverlay()
@@ -294,6 +295,14 @@ fun VisionScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { useFrontCamera = !useFrontCamera }, enabled = hasCamera) {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = if (useFrontCamera) "Switch to back camera" else "Switch to front camera",
+                                tint = Cyan,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
                         IconButton(onClick = { zoomOut() }, enabled = hasCamera) {
                             Icon(
                                 Icons.Filled.ZoomOut,

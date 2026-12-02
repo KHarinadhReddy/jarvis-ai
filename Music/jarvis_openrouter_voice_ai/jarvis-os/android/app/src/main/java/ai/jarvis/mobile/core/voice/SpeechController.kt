@@ -237,7 +237,7 @@ class SpeechController(
         if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
             throw IllegalStateException("No usable Android TTS voice is installed")
         }
-        engine.setSpeechRate(0.96f)
+        engine.setSpeechRate(1.2f)
         val done = CompletableDeferred<Unit>()
         activeUtterance = done
         val queued = engine.speak(text.take(3000), TextToSpeech.QUEUE_FLUSH, null, "jarvis-${System.nanoTime()}")

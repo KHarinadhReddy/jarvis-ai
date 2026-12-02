@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from ..config import Settings, get_settings
 from ..deps import get_provider
+from ..model_catalog import get_catalog
 from ..prompts import system_prompt
 from ..providers import AIProvider, ChatMessage, ProviderError, resolve_provider
 from ..security import require_device
@@ -66,6 +67,29 @@ def _prepare(request: ChatRequest) -> list[ChatMessage]:
     return prepared
 
 
+async def _fallback_candidates(settings: Settings, preferred: str | None) -> list[str]:
+    """Free models ranked best-to-worst (big → small), starting with the preferred one.
+
+    Used for automatic fallback when the active model is rate-limited (HTTP 429)
+    or otherwise unavailable, so JARVIS keeps answering on the free tier without
+    asking the user to pick a new model.
+    """
+    catalog = await get_catalog(settings)
+    free_ids: list[str] = []
+    for item in catalog.get("details") or []:
+        model_id = str(item.get("id") or "")
+        if item.get("free") and model_id and model_id not in free_ids:
+            free_ids.append(model_id)
+    preferred_id = (preferred or settings.openrouter_model or "").strip()
+    ordered: list[str] = []
+    if preferred_id in free_ids:
+        ordered.append(preferred_id)
+        ordered.extend(mid for mid in free_ids if mid != preferred_id)
+    else:
+        ordered = list(free_ids)
+    return ordered
+
+
 @router.post("/v1/chat/stream")
 async def chat_stream(
     request: ChatRequest,
@@ -80,20 +104,33 @@ async def chat_stream(
     messages = _prepare(request)
 
     async def generate():
-        try:
-            async for event in provider.stream_chat(
-                messages,
-                thinking=request.thinking,
-                model=request.model,
-                tools=request.tools or None,
-                max_tokens=request.max_tokens,
-            ):
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-        except ProviderError as exc:
-            yield f"data: {json.dumps({'type': 'error', 'message': str(exc), 'status': exc.status_code})}\n\n"
-        except Exception:
-            log.exception("Unexpected streaming failure")
-            yield f"data: {json.dumps({'type': 'error', 'message': 'Unexpected AI error', 'status': 500})}\n\n"
+        candidates = await _fallback_candidates(settings, provider.model)
+        last_error: ProviderError | None = None
+        for model_id in candidates:
+            current = resolve_provider(provider, settings, model_id)
+            try:
+                async for event in current.stream_chat(
+                    messages,
+                    thinking=request.thinking,
+                    model=model_id,
+                    tools=request.tools or None,
+                    max_tokens=request.max_tokens,
+                ):
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                return
+            except ProviderError as exc:
+                last_error = exc
+                if exc.status_code != 429:
+                    break
+                # Free-tier quota exhausted on this model -> fall through to the
+                # next free model (most intelligent -> lower) automatically.
+                continue
+            except Exception:
+                log.exception("Unexpected streaming failure")
+                yield f"data: {json.dumps({'type': 'error', 'message': 'Unexpected AI error', 'status': 500})}\n\n"
+                return
+        if last_error is not None:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(last_error), 'status': last_error.status_code})}\n\n"
 
     return StreamingResponse(
         generate(),
@@ -118,10 +155,23 @@ async def chat_once(
     if provider.name == "unavailable":
         raise HTTPException(status_code=503, detail=getattr(provider, "reason", "Selected model is unavailable"))
     messages = _prepare(request)
-    text = await provider.complete(
-        messages,
-        thinking=request.thinking,
-        model=request.model,
-        max_tokens=request.max_tokens,
-    )
+    last_error: ProviderError | None = None
+    text = ""
+    for model_id in await _fallback_candidates(settings, provider.model):
+        current = resolve_provider(provider, settings, model_id)
+        try:
+            text = await current.complete(
+                messages,
+                thinking=request.thinking,
+                model=model_id,
+                max_tokens=request.max_tokens,
+            )
+            break
+        except ProviderError as exc:
+            last_error = exc
+            if exc.status_code != 429:
+                raise
+        # Free-tier quota exhausted on this model -> try the next free model.
+    if last_error is not None:
+        raise HTTPException(status_code=last_error.status_code, detail=str(last_error)) from last_error
     return {"text": text, "provider": provider.name, "model": provider.model}
