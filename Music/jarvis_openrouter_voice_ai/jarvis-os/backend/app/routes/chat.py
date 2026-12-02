@@ -120,9 +120,9 @@ async def chat_stream(
                 return
             except ProviderError as exc:
                 last_error = exc
-                if exc.status_code != 429:
+                if exc.status_code not in (402, 429):
                     break
-                # Free-tier quota exhausted on this model -> fall through to the
+                # Quota/credit limit exhausted on this model -> fall through to the
                 # next free model (most intelligent -> lower) automatically.
                 continue
             except Exception:
@@ -157,6 +157,7 @@ async def chat_once(
     messages = _prepare(request)
     last_error: ProviderError | None = None
     text = ""
+    used_model = provider.model
     for model_id in await _fallback_candidates(settings, provider.model):
         current = resolve_provider(provider, settings, model_id)
         try:
@@ -166,12 +167,13 @@ async def chat_once(
                 model=model_id,
                 max_tokens=request.max_tokens,
             )
+            used_model = model_id
             break
         except ProviderError as exc:
             last_error = exc
-            if exc.status_code != 429:
+            if exc.status_code not in (402, 429):
                 raise
-        # Free-tier quota exhausted on this model -> try the next free model.
+        # Free-tier quota/credit limit exhausted on this model -> try the next free model.
     if last_error is not None:
         raise HTTPException(status_code=last_error.status_code, detail=str(last_error)) from last_error
-    return {"text": text, "provider": provider.name, "model": provider.model}
+    return {"text": text, "provider": provider.name, "model": used_model}
