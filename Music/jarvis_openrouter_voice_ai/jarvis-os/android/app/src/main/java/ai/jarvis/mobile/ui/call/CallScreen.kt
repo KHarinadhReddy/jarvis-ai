@@ -141,7 +141,7 @@ fun CallScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
-            .padding(bottom = bottomPadding.calculateBottomPadding() + 16.dp),
+            .padding(bottom = 16.dp),
     ) {
         Spacer(Modifier.height(10.dp))
         Text("CALL ASSISTANT", style = MaterialTheme.typography.labelLarge, color = Cyan)

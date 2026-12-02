@@ -277,7 +277,7 @@ fun ChatScreen(
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = bottomPadding.calculateBottomPadding() + 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
             OutlinedTextField(

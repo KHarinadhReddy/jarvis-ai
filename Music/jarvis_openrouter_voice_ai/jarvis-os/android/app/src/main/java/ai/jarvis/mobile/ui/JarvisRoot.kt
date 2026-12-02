@@ -144,7 +144,8 @@ fun JarvisRoot(app: JarvisApp) {
                 startDestination = "dashboard",
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding(),
+                    .statusBarsPadding()
+                    .padding(bottom = innerPadding.calculateBottomPadding()),
             ) {
                 composable("dashboard") {
                     val viewModel: DashboardViewModel = viewModel(

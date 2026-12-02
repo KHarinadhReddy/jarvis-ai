@@ -228,6 +228,20 @@ class DeviceController(private val context: Context) {
         }
     }
 
+    fun openDialer(number: String): ActionResult {
+        val cleaned = number.trim()
+        if (cleaned.isBlank()) return ActionResult(false, "No phone number was provided.")
+        val digits = cleaned.filter { it.isDigit() || it == '+' }
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(intent)
+            ActionResult(true, "Opened the dialer for $digits.")
+        } catch (error: Exception) {
+            ActionResult(false, "Could not open the dialer: ${error.message}")
+        }
+    }
+
     fun call(number: String): ActionResult {
         val cleaned = number.trim()
         if (cleaned.isBlank()) return ActionResult(false, "No phone number was provided.")

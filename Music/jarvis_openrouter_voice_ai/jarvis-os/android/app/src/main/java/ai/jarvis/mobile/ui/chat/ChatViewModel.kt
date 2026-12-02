@@ -181,19 +181,15 @@ class ChatViewModel(private val app: JarvisApp) : ViewModel() {
         _ui.update { it.copy(status = "Preparing call", streamingText = "") }
 
         if (intent.phone.isNotBlank()) {
-            container.requestCall(
-                CallDraft(
-                    phone = intent.phone,
-                    displayName = intent.contactQuery.ifBlank { intent.phone },
-                    purpose = intent.purpose,
-                    source = "chat",
-                )
-            )
-            finishCallReply(
-                "Opening the dialer for ${intent.phone}. JARVIS can speak only on an app-to-app call.",
-                speakReply,
-                "Opening the dialer. I can speak only on an app-to-app call.",
-            )
+            // A carrier number can only open the dialer: JARVIS has no voice
+            // path into a normal phone call, so do that directly from Chat.
+            val opened = container.device.openDialer(intent.phone)
+            val reply = if (opened.success) {
+                "Opening the dialer for ${intent.phone}. JARVIS can speak only on an app-to-app call."
+            } else {
+                opened.message
+            }
+            finishCallReply(reply, speakReply, reply)
             return
         }
 
