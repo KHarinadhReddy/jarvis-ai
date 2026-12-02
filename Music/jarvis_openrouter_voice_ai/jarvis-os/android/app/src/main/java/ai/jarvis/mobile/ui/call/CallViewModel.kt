@@ -502,10 +502,9 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
             return
         }
         viewModelScope.launch {
-            if (!_capabilities.value.livekit) {
-                _notice.value = "LiveKit is not configured on the backend. Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET."
-                return@launch
-            }
+            // No client-side capabilities gate here: it can race the first
+            // capabilities fetch and wrongly block a configured backend.
+            // /v1/calls/start returns the authoritative 503 + reason.
             _busy.value = true
             runCatching {
                 val info = api.startCall(
@@ -527,7 +526,10 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
                 "Call connected. JARVIS is in the room.$share"
             }.fold(
                 onSuccess = { _notice.value = it },
-                onFailure = { _notice.value = it.message ?: "Could not start the call" },
+                onFailure = {
+                    _voicePrompt.value = ""
+                    _notice.value = it.message ?: "Could not start the call"
+                },
             )
             _busy.value = false
         }
