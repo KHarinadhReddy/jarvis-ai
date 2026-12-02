@@ -203,18 +203,14 @@ class JarvisCallAgent(Agent):
         greeting = greeting_for(self.rules, language)
         safe_report(self.call_id, "call_status", role="system", data={"status": "active"})
         safe_report(self.call_id, "decision", role="jarvis", text=greeting.reply, data=greeting.to_dict())
+        # One short opening only. generate_reply() here caused a duplicate
+        # greeting and added a full LLM round-trip before the first audio.
         if self.purpose:
-            opening = f"{greeting.reply} I understand this call is about {self.purpose[:300]}. Let's begin."
-            self.session.say(opening)
-            safe_report(self.call_id, "agent_speech", opening, role="jarvis")
-            self.session.generate_reply(
-                instructions="Continue this app-to-app call briefly using the known purpose. Do not ask for the purpose again."
-            )
+            opening = f"{greeting.reply} This call is about {self.purpose[:220]}. Let's begin."
         else:
-            self.session.say(greeting.reply)
-            self.session.generate_reply(
-                instructions="Ask the caller for their name and the purpose of the call in one short sentence."
-            )
+            opening = f"{greeting.reply} Who am I speaking with, and what is this about?"
+        self.session.say(opening)
+        safe_report(self.call_id, "agent_speech", opening, role="jarvis")
 
     @function_tool
     async def get_call_rules(self, context: RunContext) -> str:
@@ -301,8 +297,9 @@ async def entrypoint(ctx: JobContext) -> None:
             fallback=[{"model": "rime/coda", "voice": "astra"}],
         ),
         turn_handling=TurnHandlingOptions(
+            endpointing={"mode": "dynamic", "min_delay": 0.25, "max_delay": 0.9},
             interruption={"resume_false_interruption": True, "false_interruption_timeout": 1.0},
-            preemptive_generation={"enabled": True, "max_retries": 2},
+            preemptive_generation={"enabled": True, "preemptive_tts": True, "max_retries": 2},
         ),
         aec_warmup_duration=3.0,
         tts_text_transforms=["filter_emoji", "filter_markdown", text_transforms.replace({"J.A.R.V.I.S.": "<<ˈ|dʒ|ɑː|r|v|ɪ|s>>"})],

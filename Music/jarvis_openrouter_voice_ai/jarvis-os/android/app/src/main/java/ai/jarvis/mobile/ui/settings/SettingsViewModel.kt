@@ -3,6 +3,7 @@ package ai.jarvis.mobile.ui.settings
 import ai.jarvis.mobile.JarvisApp
 import ai.jarvis.mobile.core.data.JarvisSettings
 import ai.jarvis.mobile.core.network.ApiException
+import ai.jarvis.mobile.core.network.ModelInfo
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +19,16 @@ data class LinkTest(
     val message: String = "",
 )
 
+data class ModelBrowserState(
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val models: List<ModelInfo> = emptyList(),
+    val freeCount: Int = 0,
+    val paidCount: Int = 0,
+    val defaultModel: String = "",
+    val error: String? = null,
+)
+
 class SettingsViewModel(private val app: JarvisApp) : ViewModel() {
 
     val settings: StateFlow<JarvisSettings> = app.container.settingsStore.settings
@@ -27,6 +38,55 @@ class SettingsViewModel(private val app: JarvisApp) : ViewModel() {
 
     private val _test = MutableStateFlow(LinkTest())
     val test: StateFlow<LinkTest> = _test.asStateFlow()
+
+    private val _models = MutableStateFlow(ModelBrowserState())
+    val models: StateFlow<ModelBrowserState> = _models.asStateFlow()
+
+    fun loadModels(force: Boolean = false) {
+        val current = _models.value
+        if (current.loading || (current.loaded && !force)) return
+        viewModelScope.launch {
+            _models.value = current.copy(loading = true, error = null)
+            try {
+                val catalog = app.container.api.models()
+                _models.value = ModelBrowserState(
+                    loading = false,
+                    loaded = true,
+                    models = catalog.details.sortedWith(
+                        compareByDescending<ModelInfo> { it.free }
+                            .thenByDescending { it.intelligenceIndex ?: 0.0 }
+                            .thenByDescending { it.name },
+                    ),
+                    freeCount = catalog.freeCount,
+                    paidCount = catalog.paidCount,
+                    defaultModel = catalog.default,
+                )
+            } catch (error: Exception) {
+                _models.value = current.copy(
+                    loading = false,
+                    error = when (error) {
+                        is ApiException -> error.message ?: "Could not load models"
+                        else -> error.message ?: "Could not load models"
+                    },
+                )
+            }
+        }
+    }
+
+    fun selectModel(modelId: String) {
+        viewModelScope.launch {
+            val snapshot = app.container.settingsStore.snapshot()
+            app.container.settingsStore.save(snapshot.copy(modelId = modelId.trim().take(160)))
+            _test.value = LinkTest(
+                ok = true,
+                message = if (modelId.isBlank()) {
+                    "Model reset to the server default."
+                } else {
+                    "Model selected. New replies will use it."
+                },
+            )
+        }
+    }
 
     fun save(value: JarvisSettings) {
         viewModelScope.launch {

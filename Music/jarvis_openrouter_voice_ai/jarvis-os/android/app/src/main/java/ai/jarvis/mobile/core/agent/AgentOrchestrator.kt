@@ -83,6 +83,7 @@ class AgentOrchestrator(
                 voice = true,
                 tools = tools.schemas(),
                 context = context,
+                model = settings.modelId.takeIf { it.isNotBlank() },
             ).collect { event ->
                 when (event.type) {
                     "token" -> {

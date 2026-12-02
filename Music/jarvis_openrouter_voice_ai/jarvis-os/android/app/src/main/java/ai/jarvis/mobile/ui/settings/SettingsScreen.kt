@@ -91,6 +91,7 @@ fun SettingsScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val test by viewModel.test.collectAsStateWithLifecycle()
     val speechState by viewModel.speechState.collectAsStateWithLifecycle()
+    val browser by viewModel.models.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var backendUrl by remember(settings.backendUrl) { mutableStateOf(settings.backendUrl) }
@@ -100,8 +101,10 @@ fun SettingsScreen(
     var gender by remember(settings.voiceGender) { mutableStateOf(settings.voiceGender) }
     var ttsEnabled by remember(settings.ttsEnabled) { mutableStateOf(settings.ttsEnabled) }
     var thinking by remember(settings.thinking) { mutableStateOf(settings.thinking) }
+    var modelId by remember(settings.modelId) { mutableStateOf(settings.modelId) }
     var powerMode by remember(settings.powerMode) { mutableStateOf(settings.powerMode) }
     var showToken by remember { mutableStateOf(false) }
+    var showModels by remember { mutableStateOf(false) }
     var pendingClear by remember { mutableStateOf<String?>(null) }
 
     val current = settings.copy(
@@ -112,8 +115,20 @@ fun SettingsScreen(
         voiceGender = gender,
         ttsEnabled = ttsEnabled,
         thinking = thinking,
+        modelId = modelId,
         powerMode = powerMode,
     )
+
+    val activeModel = browser.models.firstOrNull { it.id == modelId }
+    val modelTitle = when {
+        modelId.isBlank() -> "Server default"
+        activeModel != null -> activeModel.name.ifBlank { modelId }
+        else -> modelId
+    }
+    val modelDetail = when {
+        modelId.isBlank() -> "Auto · ${browser.defaultModel.ifBlank { "configured on the server" }}"
+        else -> modelId
+    }
 
     val save: () -> Unit = {
         viewModel.save(current)
@@ -252,10 +267,51 @@ fun SettingsScreen(
                 checked = thinking,
                 onCheckedChange = { thinking = it },
             )
+            Spacer(Modifier.height(10.dp))
+            SectionLabel("Active model")
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Cyan.copy(alpha = 0.06f))
+                    .border(1.dp, CyanDim.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .clickable {
+                        showModels = true
+                        viewModel.loadModels()
+                    }
+                    .padding(horizontal = 11.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        modelTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        modelDetail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text("BROWSE", style = MaterialTheme.typography.labelSmall, color = Cyan)
+                Icon(
+                    Icons.Filled.ChevronRight,
+                    contentDescription = null,
+                    tint = Cyan,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             Text(
-                "The default server model is DeepSeek Flash. If the server has only an OpenRouter key, the backend uses that fallback instead. The app shows the actual provider from the health check.",
+                "Tap to open the live slide-up catalogue. Every text model is listed with FREE or PAID, price, context, and capabilities. Your selection is applied to the next reply; keys stay on the server.",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted,
+                modifier = Modifier.padding(top = 6.dp),
             )
         }
 
@@ -436,6 +492,16 @@ fun SettingsScreen(
             containerColor = Panel,
             titleContentColor = TextPrimary,
             textContentColor = TextPrimary,
+        )
+    }
+
+    if (showModels) {
+        ModelBrowserSheet(
+            state = browser,
+            selected = modelId,
+            onSelect = { viewModel.selectModel(it) },
+            onRefresh = { viewModel.loadModels(force = true) },
+            onDismiss = { showModels = false },
         )
     }
 }

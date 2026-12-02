@@ -2,7 +2,7 @@ package ai.jarvis.mobile.ui.call
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -72,20 +72,19 @@ fun CallScreen(
     val rules by viewModel.rules.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
-    val events by viewModel.events.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val connection by viewModel.callManager.state.collectAsStateWithLifecycle()
     val micEnabled by viewModel.callManager.micEnabled.collectAsStateWithLifecycle()
     val remoteCount by viewModel.callManager.remoteCount.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
-    val voicePartial by viewModel.voicePartial.collectAsStateWithLifecycle()
     val voiceStage by viewModel.voiceStage.collectAsStateWithLifecycle()
     val voicePrompt by viewModel.voicePrompt.collectAsStateWithLifecycle()
-    val voiceHeard by viewModel.voiceHeard.collectAsStateWithLifecycle()
     val pendingContact by viewModel.pendingContact.collectAsStateWithLifecycle()
+    val contactChoices by viewModel.contactChoices.collectAsStateWithLifecycle()
     val pendingPurpose by viewModel.pendingPurpose.collectAsStateWithLifecycle()
-    val pendingRecord by viewModel.pendingRecord.collectAsStateWithLifecycle()
+    val dialNumber by viewModel.dialNumber.collectAsStateWithLifecycle()
+    val micRequest by viewModel.micRequest.collectAsStateWithLifecycle()
     val lastInvite by viewModel.lastInvite.collectAsStateWithLifecycle()
     val summary by viewModel.summary.collectAsStateWithLifecycle()
 
@@ -99,20 +98,26 @@ fun CallScreen(
     var recordChoice by remember { mutableStateOf(false) }
     var inviteChoice by remember { mutableStateOf(true) }
     var typedAnswer by remember { mutableStateOf("") }
-    var voicePermissionRequested by remember { mutableStateOf(false) }
 
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            if (voicePermissionRequested) {
-                voicePermissionRequested = false
-                viewModel.startVoiceCommand()
-            } else {
-                viewModel.startCall(label, subject, selectedContactId, recordChoice, inviteChoice)
-            }
-        } else {
-            voicePermissionRequested = false
+        viewModel.onMicPermissionResult(granted)
+    }
+
+    LaunchedEffect(micRequest) {
+        if (micRequest > 0) micPermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    LaunchedEffect(dialNumber) {
+        val number = dialNumber ?: return@LaunchedEffect
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_DIAL, Uri.parse("tel:${number.filter { it.isDigit() || it == '+' }}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.onFailure {
             viewModel.dismissNotice()
         }
+        viewModel.consumeDialNumber()
     }
 
     LaunchedEffect(notice) {
@@ -141,7 +146,7 @@ fun CallScreen(
         Spacer(Modifier.height(10.dp))
         Text("CALL ASSISTANT", style = MaterialTheme.typography.labelLarge, color = Cyan)
         Text(
-            "Say “Call <contact>”, confirm, give a purpose, then connect app-to-app.",
+            "Say “Call a contact and speak about the purpose.” JARVIS asks only for what is missing, then joins the voice room.",
             style = MaterialTheme.typography.labelSmall,
             color = TextMuted,
         )
@@ -165,28 +170,13 @@ fun CallScreen(
             KeyValueRow("Agent", capabilities.agentName.ifBlank { "not set" })
             KeyValueRow("Participants", remoteCount.toString())
             KeyValueRow("Storage", rules.storage.ifBlank { "memory" })
-            KeyValueRow(
-                "Recording",
-                when {
-                    pendingRecord -> "consented (voice flow)"
-                    recordChoice -> "consented"
-                    else -> "off"
-                },
-                valueColor = if (recordChoice || pendingRecord) Amber else TextSecondary,
-            )
+            KeyValueRow("Recording", "off", valueColor = TextSecondary)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 HudAction(
                     label = "Voice call",
                     icon = Icons.Filled.Mic,
-                    onClick = {
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                            viewModel.startVoiceCommand()
-                        } else {
-                            voicePermissionRequested = true
-                            micPermission.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                    },
+                    onClick = viewModel::startVoiceCommand,
                     modifier = Modifier.weight(1f),
                     enabled = !active && !busy && !listening,
                     accent = Cyan,
@@ -195,11 +185,7 @@ fun CallScreen(
                     label = "Start call",
                     icon = Icons.Filled.Call,
                     onClick = {
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                            viewModel.startCall(label, subject, selectedContactId, recordChoice, inviteChoice)
-                        } else {
-                            micPermission.launch(Manifest.permission.RECORD_AUDIO)
-                        }
+                        viewModel.startCall(label, subject, selectedContactId, recordChoice, inviteChoice)
                     },
                     modifier = Modifier.weight(1f),
                     enabled = !active && !busy,
@@ -232,27 +218,31 @@ fun CallScreen(
 
         Spacer(Modifier.height(12.dp))
         HudPanel(title = "Voice command", modifier = Modifier.fillMaxWidth()) {
-            KeyValueRow("Stage", voiceStage.name.lowercase(Locale.getDefault()).replace('_', ' '))
-            KeyValueRow("Recognizer", voiceState::class.simpleName ?: "idle")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusDot(listening, if (listening) Cyan else TextMuted)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    when {
+                        voiceStage == CallVoiceStage.AskPurpose -> "Listening for the purpose"
+                        voiceStage == CallVoiceStage.ChooseContact -> "Listening for the contact"
+                        listening -> "Listening"
+                        else -> "Say call followed by a name"
+                    },
+                    color = if (listening) Cyan else TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
             pendingContact?.let { KeyValueRow("Contact", it.name, valueColor = Cyan) }
             if (pendingPurpose.isNotBlank()) KeyValueRow("Purpose", pendingPurpose)
             if (voicePrompt.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
-                Text("JARVIS: $voicePrompt", color = Cyan, style = MaterialTheme.typography.bodyMedium)
-            }
-            if (voiceHeard.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text("You: $voiceHeard", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
-            }
-            if (voicePartial.isNotBlank() && voicePartial != voiceHeard) {
-                Spacer(Modifier.height(4.dp))
-                Text("Listening: $voicePartial", color = TextMuted, style = MaterialTheme.typography.labelSmall)
+                Text(voicePrompt, color = Cyan, style = MaterialTheme.typography.bodyMedium)
             }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = typedAnswer,
                 onValueChange = { typedAnswer = it },
-                label = { Text("Type answer if voice fails") },
+                label = { Text("Type the answer if voice fails") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -273,6 +263,24 @@ fun CallScreen(
                     },
                     modifier = Modifier.weight(1f),
                 ) { Text("Cancel", color = Danger) }
+            }
+        }
+
+        if (contactChoices.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            HudPanel(title = "Choose contact", modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Say a name or number, or tap the right person.",
+                    color = TextMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Spacer(Modifier.height(4.dp))
+                contactChoices.forEach { contact ->
+                    TextButton(
+                        onClick = { viewModel.chooseContact(contact) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(contact.name, color = Cyan) }
+                }
             }
         }
 
@@ -423,17 +431,6 @@ fun CallScreen(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-        SectionLabel("Live conversation")
-        Spacer(Modifier.height(8.dp))
-        HudPanel(modifier = Modifier.fillMaxWidth()) {
-            if (events.isEmpty()) {
-                EmptyState("No live transcript", "Speech appears here while a call is active.")
-            } else {
-                events.takeLast(12).forEach { event -> TranscriptRow(event) }
-            }
-        }
-
         if (summary != null) {
             Spacer(Modifier.height(14.dp))
             SectionLabel("After-call explanation")
@@ -471,20 +468,6 @@ fun CallScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun TranscriptRow(event: CallEvent) {
-    val isCaller = event.role == "caller"
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
-        Text(
-            if (isCaller) "CALLER" else if (event.type == "recording_status") "RECORD" else "JARVIS",
-            color = if (isCaller) Amber else Cyan,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(end = 8.dp),
-        )
-        Text(event.text.ifBlank { event.type }, color = TextPrimary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
     }
 }
 

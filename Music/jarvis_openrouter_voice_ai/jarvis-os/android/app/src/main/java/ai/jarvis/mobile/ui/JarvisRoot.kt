@@ -101,6 +101,7 @@ fun JarvisRoot(app: JarvisApp) {
     LaunchedEffect(openCalls) {
         if (openCalls) {
             navController.navigate("calls") { launchSingleTop = true }
+            app.container.consumeOpenCalls()
         }
     }
 

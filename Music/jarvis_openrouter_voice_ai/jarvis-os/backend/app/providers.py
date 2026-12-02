@@ -252,6 +252,24 @@ class UnconfiguredProvider:
         raise ProviderError("No AI key configured. Add DEEPSEEK_API_KEY or OPENROUTER_API_KEY.", 503)
 
 
+class UnavailableModelProvider:
+    """Honest failure for a selected model whose provider key is missing."""
+
+    name = "unavailable"
+    model = ""
+
+    def __init__(self, model: str, reason: str) -> None:
+        self.model = model
+        self.reason = reason
+
+    async def stream_chat(self, *args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        raise ProviderError(self.reason, 503)
+        yield  # pragma: no cover
+
+    async def complete(self, *args: Any, **kwargs: Any) -> str:
+        raise ProviderError(self.reason, 503)
+
+
 class MockProvider:
     name = "mock"
     model = "mock-jarvis"
@@ -284,25 +302,73 @@ class MockProvider:
         return "Systems online. This is a test response from the mock provider."
 
 
-def build_provider(settings: Settings | None = None) -> AIProvider:
+def _openrouter(settings: Settings, model: str) -> AIProvider:
+    return OpenAICompatibleProvider(
+        name="openrouter",
+        base_url=settings.openrouter_base_url,
+        api_key=settings.openrouter_api_key,
+        model=model,
+        supports_thinking=False,
+        supports_reasoning=True,
+    )
+
+
+def _deepseek(settings: Settings, model: str) -> AIProvider:
+    return OpenAICompatibleProvider(
+        name="deepseek",
+        base_url=settings.deepseek_base_url,
+        api_key=settings.deepseek_api_key,
+        model=model,
+        supports_thinking=True,
+    )
+
+
+def build_provider(settings: Settings | None = None, model: str | None = None) -> AIProvider:
+    """Build a provider for the requested model, not just the global default.
+
+    OpenRouter model IDs contain a slash (for example ``nvidia/...:free``), so
+    they must be routed to OpenRouter even when a DeepSeek key also exists.
+    DeepSeek official IDs (``deepseek-chat``) stay on DeepSeek. If the selected
+    model needs a key that is not configured, return an honest 503 provider
+    instead of silently sending the wrong model ID to another provider.
+    """
     settings = settings or get_settings()
+    requested = (model or "").strip()
+
+    if requested:
+        if "/" in requested:
+            if settings.openrouter_api_key:
+                return _openrouter(settings, requested)
+            return UnavailableModelProvider(
+                requested,
+                "The selected OpenRouter model needs OPENROUTER_API_KEY on the server.",
+            )
+        if requested.lower().startswith("deepseek"):
+            if settings.deepseek_api_key:
+                return _deepseek(settings, requested)
+            return UnavailableModelProvider(
+                requested,
+                "The selected DeepSeek model needs DEEPSEEK_API_KEY on the server.",
+            )
+        if settings.openrouter_api_key:
+            return _openrouter(settings, requested)
+        if settings.deepseek_api_key:
+            return _deepseek(settings, requested)
+
     if settings.deepseek_api_key:
-        return OpenAICompatibleProvider(
-            name="deepseek",
-            base_url=settings.deepseek_base_url,
-            api_key=settings.deepseek_api_key,
-            model=settings.deepseek_model,
-            supports_thinking=True,
-        )
+        return _deepseek(settings, settings.deepseek_model)
     if settings.openrouter_api_key:
-        return OpenAICompatibleProvider(
-            name="openrouter",
-            base_url=settings.openrouter_base_url,
-            api_key=settings.openrouter_api_key,
-            model=settings.openrouter_model,
-            supports_thinking=False,
-            supports_reasoning=True,
-        )
+        return _openrouter(settings, settings.openrouter_model)
     if settings.allow_mock:
         return MockProvider()
     return UnconfiguredProvider()
+
+
+def resolve_provider(base: AIProvider, settings: Settings, model: str | None) -> AIProvider:
+    """Respect the injected provider in tests while routing live model IDs."""
+    selected = (model or "").strip()
+    if not selected:
+        return base
+    if base.name in {"mock", "unconfigured", "unavailable"}:
+        return base
+    return build_provider(settings, selected)

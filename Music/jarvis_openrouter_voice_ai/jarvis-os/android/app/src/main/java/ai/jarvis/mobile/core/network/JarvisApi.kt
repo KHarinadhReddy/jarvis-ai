@@ -65,12 +65,32 @@ class JarvisApi(
         }
     }
 
+    suspend fun models(): ModelCatalogResponse = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url("${baseUrl()}/v1/models").get().build()
+        try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body.string()
+                if (!response.isSuccessful) {
+                    throw ApiException("Model catalogue failed (HTTP ${response.code})", response.code)
+                }
+                json.decodeFromString(ModelCatalogResponse.serializer(), body)
+            }
+        } catch (error: ApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw ApiException("Model catalogue unreachable: ${error.message}")
+        } catch (error: Exception) {
+            throw ApiException("Model catalogue was unreadable: ${error.message}")
+        }
+    }
+
     fun streamChat(
         messages: List<ApiMessage>,
         thinking: Boolean,
         voice: Boolean,
         tools: List<JsonElement>,
         context: String,
+        model: String? = null,
     ): Flow<ChatEvent> = callbackFlow {
         val base = runCatching { baseUrl() }.getOrElse {
             trySend(ChatEvent(type = "error", message = it.message ?: "Backend URL is not set"))
@@ -86,6 +106,7 @@ class JarvisApi(
             messages = messages,
             thinking = thinking,
             voice = voice,
+            model = model?.trim()?.ifBlank { null },
             tools = tools,
             context = context,
         )

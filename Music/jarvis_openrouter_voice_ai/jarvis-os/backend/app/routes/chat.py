@@ -8,9 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from ..config import Settings, get_settings
 from ..deps import get_provider
 from ..prompts import system_prompt
-from ..providers import AIProvider, ChatMessage, ProviderError
+from ..providers import AIProvider, ChatMessage, ProviderError, resolve_provider
 from ..security import require_device
 
 log = logging.getLogger("jarvis.chat")
@@ -69,9 +70,13 @@ def _prepare(request: ChatRequest) -> list[ChatMessage]:
 async def chat_stream(
     request: ChatRequest,
     provider: AIProvider = Depends(get_provider),
+    settings: Settings = Depends(get_settings),
 ) -> StreamingResponse:
+    provider = resolve_provider(provider, settings, request.model)
     if provider.name == "unconfigured":
         raise HTTPException(status_code=503, detail="AI provider is not configured on the server")
+    if provider.name == "unavailable":
+        raise HTTPException(status_code=503, detail=getattr(provider, "reason", "Selected model is unavailable"))
     messages = _prepare(request)
 
     async def generate():
@@ -105,9 +110,13 @@ async def chat_stream(
 async def chat_once(
     request: ChatRequest,
     provider: AIProvider = Depends(get_provider),
+    settings: Settings = Depends(get_settings),
 ) -> dict:
+    provider = resolve_provider(provider, settings, request.model)
     if provider.name == "unconfigured":
         raise HTTPException(status_code=503, detail="AI provider is not configured on the server")
+    if provider.name == "unavailable":
+        raise HTTPException(status_code=503, detail=getattr(provider, "reason", "Selected model is unavailable"))
     messages = _prepare(request)
     text = await provider.complete(
         messages,

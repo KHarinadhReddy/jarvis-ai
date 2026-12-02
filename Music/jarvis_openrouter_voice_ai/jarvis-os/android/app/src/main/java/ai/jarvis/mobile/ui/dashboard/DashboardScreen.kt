@@ -435,7 +435,7 @@ fun DashboardScreen(
             Text(
                 if (backend.configured) {
                     if (backend.models.size > 1) {
-                        "AI link ready • ${backend.models.size} free models, ranked strongest first"
+                        "AI link ready • ${backend.freeModels} free / ${backend.paidModels} paid models, ranked strongest first"
                     } else {
                         "AI link ready"
                     }
@@ -449,8 +449,12 @@ fun DashboardScreen(
             )
             if (backend.configured && backend.models.size > 1) {
                 Spacer(Modifier.height(10.dp))
-                HudPanel(title = "Free AI models / ranked", accent = Cyan, contentPadding = 12.dp) {
-                    val details = backend.modelDetails
+                HudPanel(title = "Top free AI models / ranked", accent = Cyan, contentPadding = 12.dp) {
+                    val details = if (backend.modelDetails.any { it.free }) {
+                        backend.modelDetails.filter { it.free }.take(8)
+                    } else {
+                        backend.modelDetails
+                    }
                     if (details.isNotEmpty()) {
                         details.forEach { model ->
                             Row(

@@ -293,6 +293,9 @@ def build_instructions(
     parts = [
         "You are J.A.R.V.I.S., a calm human-sounding phone assistant. ",
         "Speak in short natural sentences, allow interruptions, and never claim actions you did not perform. ",
+        "Keep every reply to one or two short sentences. Do not monologue. ",
+        "Answer within a few seconds of the caller speaking. Do not ask permission to speak, narrate, or add filler before the reply. ",
+        "Match the caller's pace and stay quiet until they finish; then answer directly. ",
     ]
     if purpose:
         parts.append(
@@ -306,6 +309,7 @@ def build_instructions(
     parts.extend(
         [
             f"Use this greeting exactly once: {greeting}. ",
+            "The greeting has already been spoken by your opening line, so never repeat it. ",
             f"Approved contacts for this local user: {approved}. ",
             f"Unknown caller policy: {rules.get('unknown_policy', 'screen_and_take_message')}. ",
             f"Approved contact action: {rules.get('approved_action', 'announce_and_connect_app')}. ",

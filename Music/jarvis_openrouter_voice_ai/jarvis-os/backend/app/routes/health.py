@@ -31,13 +31,20 @@ async def health(
     settings: Settings = Depends(get_settings),
 ) -> dict:
     catalog = await get_catalog(settings)
+    # Keep the small health payload small: only the top-ranked free models go
+    # here. The full catalogue is served by /v1/models for the in-app browser.
+    details = [m for m in catalog["details"] if m.get("free")]
+    if len(details) < 4:
+        details = catalog["details"][:4]
     return {
         "status": "online",
         "version": settings.version,
         "provider": provider.name,
         "model": provider.model,
         "models": catalog["models"],
-        "model_details": catalog["details"],
+        "model_details": details,
+        "free_models": catalog.get("free_count", 0),
+        "paid_models": catalog.get("paid_count", 0),
         "vision": provider.name in {"deepseek", "openrouter", "mock"},
         "tts": "edge-neural",
         "telugu_tts": True,
@@ -65,11 +72,16 @@ async def models(
         "models": catalog["models"],
         "details": catalog["details"],
         "count": catalog["count"],
+        "free_count": catalog.get("free_count", 0),
+        "paid_count": catalog.get("paid_count", 0),
         "source": catalog["source"],
         "ranking": catalog["ranking"],
         "deepseek": settings.deepseek_model,
         "openrouter": settings.openrouter_model,
-        "note": "All listed models are free. Ranked most intelligent to lower; the app never holds an AI key.",
+        "note": (
+            "Full live OpenRouter catalogue. Free models are marked; paid models need "
+            "credits on the server. The app never holds an AI key."
+        ),
     }
 
 
@@ -78,7 +90,7 @@ async def models_page(settings: Settings = Depends(get_settings)) -> str:
     catalog = await get_catalog(settings)
     rows = []
     for model in catalog["details"]:
-        badges = []
+        badges = ["FREE" if model["free"] else "PAID"]
         if model["intelligence_index"] is not None:
             badges.append(f"II {model['intelligence_index']:g}")
         if model["tools"]:
@@ -94,12 +106,17 @@ async def models_page(settings: Settings = Depends(get_settings)) -> str:
         if model["audio_output"]:
             badges.append("audio-out")
         badges_html = " ".join(
-            f'<span class="badge">{html.escape(badge)}</span>' for badge in badges
+            f'<span class="badge{" free" if badge == "FREE" else ""}">{html.escape(badge)}</span>'
+            for badge in badges
+        )
+        price = "free" if model["free"] else (
+            f"${model['prompt_usd_per_million']:g} in / "
+            f"${model['completion_usd_per_million']:g} out per 1M"
         )
         rows.append(
             "<tr>"
             f'<td class="rank">#{model["rank"]}</td>'
-            f'<td class="id">{html.escape(model["id"])}</td>'
+            f'<td class="id">{html.escape(model["id"])}<br><span class="reason">{html.escape(price)}</span></td>'
             f'<td>{badges_html}</td>'
             f'<td>{model["context_length"]:,}</td>'
             f'<td>{model["max_completion_tokens"]:,}</td>'
@@ -111,7 +128,7 @@ async def models_page(settings: Settings = Depends(get_settings)) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>J.A.R.V.I.S. free models</title>
+<title>J.A.R.V.I.S. all models</title>
 <style>
 body {{ background:#04121b; color:#d7faff; font:14px system-ui, sans-serif; margin:0; padding:24px; }}
 h1 {{ color:#31e6ff; letter-spacing:.12em; font-size:20px; }}
@@ -123,15 +140,16 @@ th {{ color:#31e6ff; font-size:12px; letter-spacing:.08em; }}
 .id {{ font-family:ui-monospace, monospace; }}
 .reason {{ color:#87a7b4; }}
 .badge {{ display:inline-block; border:1px solid #1d5d75; border-radius:10px; padding:2px 7px; margin:1px; color:#9fefff; font-size:11px; }}
+.badge.free {{ border-color:#4dffb8; color:#4dffb8; }}
 </style>
 </head>
 <body>
-<h1>J.A.R.V.I.S. / FREE AI MODELS</h1>
-<div class="meta">{catalog['count']} free models · source: {html.escape(catalog['source'])} · ranked most intelligent to lower</div>
+<h1>J.A.R.V.I.S. / AI MODEL BROWSER</h1>
+<div class="meta">{catalog['count']} models · {catalog.get('free_count', 0)} free · {catalog.get('paid_count', 0)} paid · source: {html.escape(catalog['source'])} · ranked most intelligent to lower</div>
 <table>
 <thead><tr><th>Rank</th><th>Model</th><th>Capabilities</th><th>Context</th><th>Max out</th><th>Rank basis</th></tr></thead>
 <tbody>{''.join(rows)}</tbody>
 </table>
-<p class="meta">Free models still have OpenRouter daily rate limits. Intelligence rank is a published-benchmark/estimate, not a guarantee.</p>
+<p class="meta">Free models still have OpenRouter daily rate limits. Paid models require credits on the server. Intelligence rank is a published-benchmark/estimate, not a guarantee.</p>
 </body>
 </html>"""

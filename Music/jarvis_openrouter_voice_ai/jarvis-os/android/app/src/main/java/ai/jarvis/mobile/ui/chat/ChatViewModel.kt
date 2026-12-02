@@ -1,9 +1,12 @@
 package ai.jarvis.mobile.ui.chat
 
 import ai.jarvis.mobile.JarvisApp
+import ai.jarvis.mobile.core.CallDraft
+import ai.jarvis.mobile.core.call.CallIntentParser
 import ai.jarvis.mobile.core.data.JarvisSettings
 import ai.jarvis.mobile.core.data.MessageEntity
 import ai.jarvis.mobile.core.network.ApiException
+import ai.jarvis.mobile.core.network.CallContact
 import ai.jarvis.mobile.core.system.ToolOutcome
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -119,6 +122,11 @@ class ChatViewModel(private val app: JarvisApp) : ViewModel() {
         viewModelScope.launch {
             try {
                 dao.insert(MessageEntity(role = "user", content = cleaned))
+                val callIntent = CallIntentParser.parse(cleaned)
+                if (callIntent != null && callIntent.hasTarget) {
+                    routeCall(callIntent, speakReply)
+                    return@launch
+                }
                 val history = dao.recent(24).reversed()
                 val result = container.agent.run(
                     history = history,
@@ -163,6 +171,147 @@ class ChatViewModel(private val app: JarvisApp) : ViewModel() {
             }
         }
     }
+
+    /**
+     * Chat must never fall through to the generic LLM for a real call command.
+     * A unique app contact goes straight to the Calls screen; a missing purpose
+     * is asked there by voice before the room starts.
+     */
+    private suspend fun routeCall(intent: ai.jarvis.mobile.core.call.CallIntent, speakReply: Boolean) {
+        _ui.update { it.copy(status = "Preparing call", streamingText = "") }
+
+        if (intent.phone.isNotBlank()) {
+            container.requestCall(
+                CallDraft(
+                    phone = intent.phone,
+                    displayName = intent.contactQuery.ifBlank { intent.phone },
+                    purpose = intent.purpose,
+                    source = "chat",
+                )
+            )
+            finishCallReply(
+                "Opening the dialer for ${intent.phone}. JARVIS can speak only on an app-to-app call.",
+                speakReply,
+                "Opening the dialer. I can speak only on an app-to-app call.",
+            )
+            return
+        }
+
+        val contactsResult = runCatching { container.api.callContacts() }
+        val contacts = contactsResult.getOrDefault(emptyList())
+        val matches = CallIntentParser.bestMatches(intent.contactQuery, contacts) { it.name }
+        when {
+            matches.size == 1 -> routeToContact(matches.first(), intent, speakReply)
+            matches.size > 1 -> {
+                container.requestCall(
+                    CallDraft(
+                        candidates = matches.take(6),
+                        contactQuery = intent.contactQuery,
+                        purpose = intent.purpose,
+                        source = "chat",
+                    )
+                )
+                finishCallReply(
+                    "I found ${matches.size} contacts matching \"${intent.contactQuery}\". Choose one in Calls.",
+                    speakReply,
+                    "I found a few matches. Choose one in the Calls screen.",
+                )
+            }
+            else -> routeToDeviceContact(intent, contactsResult.isFailure, speakReply)
+        }
+    }
+
+    private suspend fun routeToContact(
+        contact: CallContact,
+        intent: ai.jarvis.mobile.core.call.CallIntent,
+        speakReply: Boolean,
+    ) {
+        container.requestCall(
+            CallDraft(
+                contact = contact,
+                contactQuery = intent.contactQuery,
+                purpose = intent.purpose,
+                source = "chat",
+            )
+        )
+        val detail = if (intent.purpose.isBlank()) {
+            "Calling ${contact.name}. Tell me the purpose in the call screen."
+        } else {
+            "Calling ${contact.name} about ${intent.purpose}."
+        }
+        // The call screen owns the spoken prompt and the live voice session.
+        finishCallReply(detail, speakReply, null)
+    }
+
+    private suspend fun routeToDeviceContact(
+        intent: ai.jarvis.mobile.core.call.CallIntent,
+        contactsFailed: Boolean,
+        speakReply: Boolean,
+    ) {
+        val result = runCatching { container.device.searchContacts(intent.contactQuery) }.getOrNull()
+        val deviceContacts = if (result?.success == true) parseDeviceContacts(result.message) else emptyList()
+        when {
+            deviceContacts.size == 1 -> {
+                val (name, phone) = deviceContacts.first()
+                container.requestCall(
+                    CallDraft(
+                        displayName = name,
+                        contactQuery = intent.contactQuery,
+                        phone = phone,
+                        purpose = intent.purpose,
+                        source = "chat",
+                    )
+                )
+                finishCallReply(
+                    "I found $name in your phone contacts. JARVIS cannot speak on a normal carrier call, so I will open the dialer.",
+                    speakReply,
+                    "I found $name in your phone contacts. I can only speak on an app-to-app call, so I will open the dialer.",
+                )
+            }
+            deviceContacts.size > 1 -> {
+                val names = deviceContacts.take(4).joinToString(", ") { it.first }
+                finishCallReply(
+                    "I found several phone contacts for \"${intent.contactQuery}\": $names. Be more specific, or add one as a JARVIS app contact.",
+                    speakReply,
+                    "I found several phone contacts. Please be more specific.",
+                )
+            }
+            else -> {
+                val prefix = if (contactsFailed) {
+                    "I could not load JARVIS contacts from the backend. "
+                } else {
+                    ""
+                }
+                finishCallReply(
+                    "${prefix}I could not find \"${intent.contactQuery}\" in your JARVIS contacts or phone contacts. Add them in Calls, or give me a mobile number.",
+                    speakReply,
+                    "${prefix}I could not find that contact. Add them in Calls, or give me a mobile number.",
+                )
+            }
+        }
+    }
+
+    private suspend fun finishCallReply(reply: String, speakReply: Boolean, spoken: String?) {
+        if (reply.isNotBlank()) {
+            dao.insert(MessageEntity(role = "assistant", content = reply))
+        }
+        _ui.update { it.copy(busy = false, status = null, streamingText = "") }
+        if (speakReply && spoken != null && settings.value.ttsEnabled) {
+            container.speech.speak(spoken)
+        }
+    }
+
+    private fun parseDeviceContacts(text: String): List<Pair<String, String>> = text
+        .lineSequence()
+        .mapNotNull { line ->
+            val index = line.lastIndexOf(':')
+            if (index <= 0) return@mapNotNull null
+            val name = line.substring(0, index).trim()
+            val phone = line.substring(index + 1).trim()
+            if (name.isBlank() || phone.isBlank()) null else name to phone
+        }
+        .distinctBy { it.second }
+        .toList()
 
     private suspend fun requestConfirmation(outcome: ToolOutcome): Boolean {
         val deferred = CompletableDeferred<Boolean>()

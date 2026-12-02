@@ -1,7 +1,9 @@
 package ai.jarvis.mobile.ui.call
 
 import ai.jarvis.mobile.JarvisApp
+import ai.jarvis.mobile.core.CallDraft
 import ai.jarvis.mobile.core.call.CallConnectionState
+import ai.jarvis.mobile.core.call.CallIntentParser
 import ai.jarvis.mobile.core.network.CallCapabilities
 import ai.jarvis.mobile.core.network.CallContact
 import ai.jarvis.mobile.core.network.CallEvent
@@ -32,11 +34,15 @@ import java.util.Locale
 
 enum class CallVoiceStage {
     Idle,
-    ConfirmContact,
+    ChooseContact,
     AskPurpose,
-    ConfirmRecording,
 }
 
+/**
+ * Owns the purpose-driven app call flow. A Chat command drops a [CallDraft]
+ * into the shared container; this view model consumes it, asks only for what
+ * is missing, and starts the LiveKit room without a recording prompt.
+ */
 class CallViewModel(private val app: JarvisApp) : ViewModel() {
 
     private val api = app.container.api
@@ -77,11 +83,18 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
     private val _pendingContact = MutableStateFlow<CallContact?>(null)
     val pendingContact: StateFlow<CallContact?> = _pendingContact.asStateFlow()
 
+    private val _contactChoices = MutableStateFlow<List<CallContact>>(emptyList())
+    val contactChoices: StateFlow<List<CallContact>> = _contactChoices.asStateFlow()
+
     private val _pendingPurpose = MutableStateFlow("")
     val pendingPurpose: StateFlow<String> = _pendingPurpose.asStateFlow()
 
-    private val _pendingRecord = MutableStateFlow(false)
-    val pendingRecord: StateFlow<Boolean> = _pendingRecord.asStateFlow()
+    /** A numeric number the Android dialer should open; JARVIS cannot speak on it. */
+    private val _dialNumber = MutableStateFlow<String?>(null)
+    val dialNumber: StateFlow<String?> = _dialNumber.asStateFlow()
+
+    private val _micRequest = MutableStateFlow(0L)
+    val micRequest: StateFlow<Long> = _micRequest.asStateFlow()
 
     private val _lastInvite = MutableStateFlow<CallInvite?>(null)
     val lastInvite: StateFlow<CallInvite?> = _lastInvite.asStateFlow()
@@ -93,12 +106,14 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
     val lastCallId: StateFlow<String> = _lastCallId.asStateFlow()
 
     private var voiceFollowUp: Job? = null
+    private var micContinuation: (() -> Unit)? = null
 
     init {
         refresh()
         observeEvents()
         observeVoiceResults()
         observePendingInvites()
+        observePendingCalls()
     }
 
     fun refresh() {
@@ -112,7 +127,11 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
                 .onFailure { _notice.value = it.message ?: "Could not load call rules" }
 
             runCatching { api.callContacts() }
-                .onSuccess { _contacts.value = it }
+                .onSuccess {
+                    _contacts.value = it
+                    // The draft may have arrived before contacts were loaded.
+                    resolveDraftIfWaiting()
+                }
                 .onFailure { _notice.value = it.message ?: "Could not load contacts" }
 
             runCatching { api.callHistory() }
@@ -169,6 +188,68 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
         }
     }
 
+    private fun observePendingCalls() {
+        viewModelScope.launch {
+            app.container.pendingCall.collect { draft ->
+                if (draft == null) return@collect
+                val consumed = app.container.consumePendingCall() ?: return@collect
+                handleDraft(consumed)
+            }
+        }
+    }
+
+    private var unresolvedDraft: CallDraft? = null
+
+    private fun handleDraft(draft: CallDraft) {
+        unresolvedDraft = null
+        _notice.value = null
+
+        draft.contact?.let {
+            acceptContact(it, draft.purpose)
+            return
+        }
+
+        if (draft.phone.isNotBlank()) {
+            _dialNumber.value = draft.phone
+            _notice.value = "Opening the phone dialer for ${draft.displayName.ifBlank { draft.phone }}. " +
+                "JARVIS can speak only on an app-to-app call."
+            return
+        }
+
+        if (draft.candidates.isNotEmpty()) {
+            offerContacts(draft.candidates, draft.purpose)
+            return
+        }
+
+        val query = draft.contactQuery.ifBlank { draft.displayName }
+        if (query.isBlank()) {
+            _notice.value = "Say a contact name or mobile number to start a call."
+            return
+        }
+
+        if (_contacts.value.isEmpty()) {
+            // Contacts may still be loading; retry when refresh completes.
+            unresolvedDraft = draft
+            return
+        }
+
+        val matches = CallIntentParser.bestMatches(query, _contacts.value) { it.name }
+        when {
+            matches.size == 1 -> acceptContact(matches.first(), draft.purpose)
+            matches.size > 1 -> offerContacts(matches, draft.purpose)
+            else -> {
+                _notice.value = "I could not find \"$query\" in your JARVIS contacts. " +
+                    "Add them in Calls, or give me a mobile number."
+            }
+        }
+    }
+
+    private fun resolveDraftIfWaiting() {
+        val draft = unresolvedDraft ?: return
+        unresolvedDraft = null
+        handleDraft(draft)
+    }
+
     fun toggleScreening() {
         viewModelScope.launch {
             _busy.value = true
@@ -210,7 +291,7 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
         app.container.speech.stop()
         app.container.voice.cancel()
         _notice.value = null
-        startListening()
+        withMic { startListening() }
     }
 
     fun cancelVoiceCommand() {
@@ -220,9 +301,33 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
         _voicePrompt.value = ""
         _voiceHeard.value = ""
         _pendingContact.value = null
+        _contactChoices.value = emptyList()
         _pendingPurpose.value = ""
-        _pendingRecord.value = false
         _notice.value = "Voice call flow cancelled."
+    }
+
+    fun onMicPermissionResult(granted: Boolean) {
+        if (granted) {
+            val continuation = micContinuation
+            micContinuation = null
+            continuation?.invoke()
+        } else {
+            micContinuation = null
+            _notice.value = "Microphone permission is required. Allow it in Android settings, then try again."
+        }
+    }
+
+    fun consumeDialNumber() {
+        _dialNumber.value = null
+    }
+
+    private fun withMic(action: () -> Unit) {
+        if (hasMicPermission()) {
+            action()
+            return
+        }
+        micContinuation = action
+        _micRequest.value = _micRequest.value + 1
     }
 
     private fun startListening() {
@@ -275,82 +380,88 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
 
         when (_voiceStage.value) {
             CallVoiceStage.Idle -> handleIdleVoice(spoken)
-            CallVoiceStage.ConfirmContact -> {
-                val contact = _pendingContact.value
-                if (contact == null) {
-                    resetVoice("The contact was lost. Say call followed by a name.")
-                    return
-                }
-                when {
-                    isAffirmative(spoken) -> {
-                        _voiceStage.value = CallVoiceStage.AskPurpose
-                        ask("Call ${contact.name}. What is the purpose of the call?")
-                    }
-                    isNegative(spoken) -> resetVoice("Call cancelled.")
-                    else -> ask("Please say yes to call ${contact.name}, or no to cancel.")
-                }
-            }
+            CallVoiceStage.ChooseContact -> handleContactChoice(spoken)
             CallVoiceStage.AskPurpose -> {
                 if (isNegative(spoken)) {
                     resetVoice("Call cancelled.")
                     return
                 }
                 _pendingPurpose.value = spoken.take(300)
-                _voiceStage.value = CallVoiceStage.ConfirmRecording
-                ask("Recording is off. Should I record this call? Say yes to record, or no to keep it off.")
-            }
-            CallVoiceStage.ConfirmRecording -> {
-                when {
-                    isAffirmative(spoken) -> {
-                        _pendingRecord.value = true
-                        startPendingCall()
-                    }
-                    isNegative(spoken) -> {
-                        _pendingRecord.value = false
-                        startPendingCall()
-                    }
-                    else -> ask("Please say yes to record, or no to keep recording off.")
-                }
+                _voiceStage.value = CallVoiceStage.Idle
+                _voicePrompt.value = "Connecting the call."
+                startPendingCall()
             }
         }
     }
 
     private fun handleIdleVoice(spoken: String) {
-        val lowered = spoken.lowercase(Locale.getDefault())
-        if (!lowered.contains("call") && !lowered.contains("dial") && !lowered.contains("ring")) {
-            ask("Say call followed by a contact name, for example: call Asha.")
+        val intent = CallIntentParser.parse(spoken)
+        if (intent == null || !intent.hasTarget) {
+            ask("Say call followed by a contact name or number, for example: call Asha about the schedule.")
             return
         }
-        val phrase = CALL_PATTERN.find(spoken)?.groupValues?.get(1).orEmpty()
-        if (phrase.isBlank()) {
-            ask("Who should I call? Use a name from your J.A.R.V.I.S. contacts.")
+        if (intent.phone.isNotBlank()) {
+            _dialNumber.value = intent.phone
+            resetVoice("Opening the phone dialer. I can speak only on an app-to-app call.")
             return
         }
-        val contact = findContact(phrase)
-        if (contact == null) {
-            resetVoice("I don't have ${phrase.trim()} in your J.A.R.V.I.S. contacts. Add them first. I cannot dial phone numbers.")
-            return
+        val matches = CallIntentParser.bestMatches(intent.contactQuery, _contacts.value) { it.name }
+        when {
+            matches.size == 1 -> acceptContact(matches.first(), intent.purpose)
+            matches.size > 1 -> offerContacts(matches, intent.purpose)
+            else -> resetVoice(
+                "I don't have ${intent.contactQuery} in your JARVIS contacts. Add them in Calls first.",
+            )
         }
-        _pendingContact.value = contact
-        _voiceStage.value = CallVoiceStage.ConfirmContact
-        ask("Call ${contact.name} through J.A.R.V.I.S.? Say yes to continue or no to cancel.")
     }
 
-    private fun findContact(phrase: String): CallContact? {
-        val needle = normalize(phrase)
-        if (needle.isBlank()) return null
-        val available = _contacts.value
-        available.firstOrNull { normalize(it.name) == needle }?.let { return it }
-        val words = needle.split(" ").filter { it.length >= 3 }.toSet()
-        return available.firstOrNull { contact ->
-            val name = normalize(contact.name)
-            name.contains(needle) || name.split(" ").any { it.length >= 3 && words.contains(it) }
+    private fun handleContactChoice(spoken: String) {
+        val choices = _contactChoices.value
+        if (choices.isEmpty()) {
+            resetVoice("The contact list was lost. Say call followed by a name.")
+            return
+        }
+        val index = spokenChoiceIndex(spoken)
+        if (index != null && index in choices.indices) {
+            chooseContact(choices[index])
+            return
+        }
+        val matches = CallIntentParser.bestMatches(spoken, choices) { it.name }
+        when {
+            matches.size == 1 -> chooseContact(matches.first())
+            else -> ask("Which one? " + choices.take(5).joinToString(", ") { it.name } + ".")
+        }
+    }
+
+    private fun offerContacts(choices: List<CallContact>, purpose: String) {
+        _contactChoices.value = choices.take(6)
+        _pendingPurpose.value = purpose.trim()
+        _voiceStage.value = CallVoiceStage.ChooseContact
+        val names = choices.take(4).joinToString(", ") { it.name }
+        ask("I found ${choices.size} contacts: $names. Which one?")
+    }
+
+    fun chooseContact(contact: CallContact) {
+        _contactChoices.value = emptyList()
+        acceptContact(contact, _pendingPurpose.value)
+    }
+
+    private fun acceptContact(contact: CallContact, purpose: String) {
+        _pendingContact.value = contact
+        _pendingPurpose.value = purpose.trim()
+        if (purpose.isBlank()) {
+            _voiceStage.value = CallVoiceStage.AskPurpose
+            ask("What is the purpose of the call with ${contact.name}?")
+        } else {
+            _voiceStage.value = CallVoiceStage.Idle
+            _voicePrompt.value = "Connecting to ${contact.name}."
+            startPendingCall()
         }
     }
 
     private fun ask(prompt: String) {
         _voicePrompt.value = prompt
-        speakThenListen(prompt)
+        withMic { speakThenListen(prompt) }
     }
 
     private fun resetVoice(message: String) {
@@ -358,9 +469,9 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
         app.container.callVoice.cancel()
         _voiceStage.value = CallVoiceStage.Idle
         _voicePrompt.value = ""
+        _contactChoices.value = emptyList()
         _pendingContact.value = null
         _pendingPurpose.value = ""
-        _pendingRecord.value = false
         _notice.value = message
         speakOnly(message)
     }
@@ -368,14 +479,13 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
     private fun startPendingCall() {
         val contact = _pendingContact.value ?: return
         val purpose = _pendingPurpose.value.trim()
-        val record = _pendingRecord.value
         _voiceStage.value = CallVoiceStage.Idle
         _voicePrompt.value = ""
         startCall(
             label = contact.name,
             subject = purpose,
             contactId = contact.id,
-            record = record,
+            record = false,
             invite = true,
         )
     }
@@ -387,13 +497,13 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
         record: Boolean = false,
         invite: Boolean = false,
     ) {
+        if (!hasMicPermission()) {
+            withMic { startCall(label, subject, contactId, record, invite) }
+            return
+        }
         viewModelScope.launch {
             if (!_capabilities.value.livekit) {
                 _notice.value = "LiveKit is not configured on the backend. Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET."
-                return@launch
-            }
-            if (!hasMicPermission()) {
-                _notice.value = "Microphone permission is required before joining the call."
                 return@launch
             }
             _busy.value = true
@@ -499,15 +609,27 @@ class CallViewModel(private val app: JarvisApp) : ViewModel() {
     }
 
     companion object {
-        private val CALL_PATTERN = Regex(
-            """(?:.*?\b)?(?:call|dial|ring)\s+(.+)""",
-            RegexOption.IGNORE_CASE,
-        )
         private val AFFIRM_WORDS = setOf("yes", "yeah", "yep", "sure", "please", "ok", "okay", "అవును", "సరే")
         private val NEGATE_WORDS = setOf("no", "nope", "cancel", "stop", "లేదు", "వద్దు")
+        private val ORDINALS = mapOf(
+            "first" to 0,
+            "one" to 0,
+            "1" to 0,
+            "second" to 1,
+            "two" to 1,
+            "2" to 1,
+            "third" to 2,
+            "three" to 2,
+            "3" to 2,
+            "fourth" to 3,
+            "four" to 3,
+            "4" to 3,
+        )
 
-        private fun normalize(text: String): String =
-            text.trim().lowercase(Locale.getDefault()).replace(Regex("[^a-z0-9 ]"), "").replace(Regex("\\s+"), " ")
+        private fun spokenChoiceIndex(text: String): Int? {
+            val words = text.lowercase(Locale.US).split(Regex("[^a-z0-9]+"))
+            return words.firstNotNullOfOrNull { ORDINALS[it] }
+        }
 
         private fun isAffirmative(text: String): Boolean {
             val lower = text.trim().lowercase(Locale.getDefault())

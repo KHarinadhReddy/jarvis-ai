@@ -191,10 +191,15 @@ def _normalize(item: dict[str, Any]) -> dict[str, Any]:
     param_b = _params_billions(item)
     tools = "tools" in params
     reasoning = "reasoning" in params or "include_reasoning" in params
+    pricing = item.get("pricing") or {}
+    prompt_price = _as_float(pricing.get("prompt")) or 0.0
+    completion_price = _as_float(pricing.get("completion")) or 0.0
+    model_id = str(item.get("id", ""))
     return {
-        "id": str(item.get("id", "")),
-        "name": str(item.get("name") or item.get("id", "")),
-        "free": True,
+        "id": model_id,
+        "name": str(item.get("name") or model_id),
+        "provider": model_id.split("/", 1)[0] if "/" in model_id else "openrouter",
+        "free": _is_free(item),
         "intelligence_index": intelligence,
         "estimated_billions": param_b,
         "tools": tools,
@@ -203,8 +208,11 @@ def _normalize(item: dict[str, Any]) -> dict[str, Any]:
         "audio": "audio" in inputs,
         "video": "video" in inputs,
         "audio_output": "audio" in outputs,
+        "text_output": "text" in outputs or not outputs,
         "context_length": context_length,
         "max_completion_tokens": max_tokens,
+        "prompt_usd_per_million": round(prompt_price * 1_000_000, 4),
+        "completion_usd_per_million": round(completion_price * 1_000_000, 4),
         "description": str(item.get("description") or "")[:300],
     }
 
@@ -247,17 +255,29 @@ def rank_models(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def build_catalog(raw: list[dict[str, Any]], default: str) -> dict[str, Any]:
-    normalized = [_normalize(item) for item in raw if _is_free(item)]
+    # The app can browse the whole OpenRouter catalogue, not a fixed free-only
+    # list. Non-text-output models (for example music generators) are excluded
+    # because they cannot answer a chat request.
+    normalized = []
+    for item in raw:
+        if not item.get("id"):
+            continue
+        model = _normalize(item)
+        if model["text_output"]:
+            normalized.append(model)
     # Preserve the configured default even if the upstream list changes.
     if default and not any(model["id"] == default for model in normalized):
         fallback = next((item for item in raw if item.get("id") == default), None)
         if fallback:
             normalized.append(_normalize(fallback))
     ranked = rank_models(normalized)
+    free_count = sum(1 for model in ranked if model["free"])
     return {
         "models": [model["id"] for model in ranked],
         "details": ranked,
         "count": len(ranked),
+        "free_count": free_count,
+        "paid_count": len(ranked) - free_count,
         "source": "openrouter-live",
         "ranking": "Artificial Analysis intelligence_index when published; otherwise estimated by size/capabilities/context",
     }

@@ -45,16 +45,36 @@ data class ChatEvent(
 @Serializable
 data class ModelInfo(
     val id: String = "",
+    val name: String = "",
     val rank: Int = 0,
+    val free: Boolean = true,
+    val provider: String = "",
     @SerialName("intelligence_index") val intelligenceIndex: Double? = null,
     val tools: Boolean = false,
     val reasoning: Boolean = false,
     val vision: Boolean = false,
     val audio: Boolean = false,
     val video: Boolean = false,
+    @SerialName("text_output") val textOutput: Boolean = true,
     @SerialName("context_length") val contextLength: Long = 0,
     @SerialName("max_completion_tokens") val maxCompletionTokens: Long = 0,
+    @SerialName("prompt_usd_per_million") val promptUsdPerMillion: Double = 0.0,
+    @SerialName("completion_usd_per_million") val completionUsdPerMillion: Double = 0.0,
     @SerialName("rank_reason") val rankReason: String = "",
+)
+
+@Serializable
+data class ModelCatalogResponse(
+    val provider: String = "",
+    val default: String = "",
+    val models: List<String> = emptyList(),
+    val details: List<ModelInfo> = emptyList(),
+    val count: Int = 0,
+    @SerialName("free_count") val freeCount: Int = 0,
+    @SerialName("paid_count") val paidCount: Int = 0,
+    val source: String = "",
+    val ranking: String = "",
+    val note: String = "",
 )
 
 @Serializable
@@ -80,6 +100,8 @@ data class HealthInfo(
     val telugu_tts: Boolean = false,
     val configured: Boolean = false,
     val calls: CallHealth? = null,
+    @SerialName("free_models") val freeModels: Int = 0,
+    @SerialName("paid_models") val paidModels: Int = 0,
 )
 
 @Serializable

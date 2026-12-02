@@ -29,6 +29,8 @@ data class BackendState(
     val model: String = "",
     val models: List<String> = emptyList(),
     val modelDetails: List<ModelInfo> = emptyList(),
+    val freeModels: Int = 0,
+    val paidModels: Int = 0,
     val message: String = "Not checked yet",
 )
 
@@ -101,6 +103,8 @@ class DashboardViewModel(private val app: JarvisApp) : ViewModel() {
                     model = health.model,
                     models = health.models,
                     modelDetails = health.modelDetails,
+                    freeModels = health.freeModels,
+                    paidModels = health.paidModels,
                     message = if (health.configured) "AI online" else "Backend online; no AI key configured",
                 )
             } catch (error: ApiException) {
