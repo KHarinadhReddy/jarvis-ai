@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import ssl
 import time
 from typing import Any
 
@@ -53,15 +54,21 @@ def _auth_headers() -> dict[str, str]:
     }
 
 
+# Building an SSL context costs ~1s and blocks the agent event loop if it
+# happens during a call. Create it once at import time and reuse it for every
+# backend request so the first reply is not delayed.
+_SSL_CONTEXT = ssl.create_default_context()
+
+
 async def backend_get(path: str) -> dict[str, Any]:
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx.AsyncClient(timeout=30.0, verify=_SSL_CONTEXT) as client:
         response = await client.get(f"{BACKEND_URL}{path}", headers=_auth_headers())
         response.raise_for_status()
         return response.json()
 
 
 async def backend_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx.AsyncClient(timeout=30.0, verify=_SSL_CONTEXT) as client:
         response = await client.post(f"{BACKEND_URL}{path}", headers=_auth_headers(), json=payload)
         response.raise_for_status()
         return response.json()
@@ -202,13 +209,13 @@ class JarvisCallAgent(Agent):
         language = str(self.context.get("language") or self.rules.get("language") or "en-IN")
         greeting = greeting_for(self.rules, language)
         safe_report(self.call_id, "call_status", role="system", data={"status": "active"})
-        safe_report(self.call_id, "decision", role="jarvis", text=greeting.reply, data=greeting.to_dict())
         # One short opening only. generate_reply() here caused a duplicate
         # greeting and added a full LLM round-trip before the first audio.
         if self.purpose:
-            opening = f"{greeting.reply} This call is about {self.purpose[:220]}. Let's begin."
+            opening = f"Hello, this is J.A.R.V.I.S. calling about {self.purpose[:220]}. Is now a good time?"
         else:
             opening = f"{greeting.reply} Who am I speaking with, and what is this about?"
+        safe_report(self.call_id, "decision", role="jarvis", text=opening, data=greeting.to_dict())
         self.session.say(opening)
         safe_report(self.call_id, "agent_speech", opening, role="jarvis")
 
@@ -275,6 +282,21 @@ async def entrypoint(ctx: JobContext) -> None:
     ctx.log_context_fields = {"room": ctx.room.name}
     call_id = room_call_id(ctx)
     context = call_context(ctx)
+    # Room metadata can lag or be missing at job start, which made the agent
+    # forget the purpose and ask for it again. The backend call record is
+    # written at call start, so merge it in as the authoritative source.
+    if call_id:
+        try:
+            stored = await backend_get(f"/v1/calls/{call_id}")
+            meta = stored.get("metadata") if isinstance(stored, dict) else None
+            if isinstance(meta, dict):
+                merged = dict(meta)
+                for key, value in context.items():
+                    if value not in ("", None, {}):
+                        merged[key] = value
+                context = merged
+        except Exception as exc:
+            log.warning("Stored call context unavailable; using room metadata: %s", exc)
     record = bool(context.get("record", False))
 
     rules: dict[str, Any] = {}
