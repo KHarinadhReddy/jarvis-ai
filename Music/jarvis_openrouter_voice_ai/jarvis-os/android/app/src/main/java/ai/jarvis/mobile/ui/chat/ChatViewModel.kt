@@ -153,7 +153,11 @@ class ChatViewModel(private val app: JarvisApp) : ViewModel() {
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 val message = when (error) {
-                    is ApiException -> error.message ?: "Backend error"
+                    is ApiException -> if (error.code == 429) {
+                        "The free AI model daily limit was reached. Please try again in a little while."
+                    } else {
+                        error.message ?: "Backend error"
+                    }
                     else -> error.message ?: "Unexpected failure"
                 }
                 _ui.update {

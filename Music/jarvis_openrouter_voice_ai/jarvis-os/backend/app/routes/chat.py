@@ -90,10 +90,10 @@ async def chat_stream(
             ):
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except ProviderError as exc:
-            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'message': str(exc), 'status': exc.status_code})}\n\n"
         except Exception:
             log.exception("Unexpected streaming failure")
-            yield f"data: {json.dumps({'type': 'error', 'message': 'Unexpected AI error'})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'message': 'Unexpected AI error', 'status': 500})}\n\n"
 
     return StreamingResponse(
         generate(),

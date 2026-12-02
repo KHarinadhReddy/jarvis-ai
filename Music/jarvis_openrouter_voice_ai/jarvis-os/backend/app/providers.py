@@ -159,7 +159,7 @@ class OpenAICompatibleProvider:
                         body = (await response.aread()).decode("utf-8", "replace")[:800]
                         raise ProviderError(
                             f"Provider returned HTTP {response.status_code}: {body}",
-                            502,
+                            response.status_code,
                         )
                     async for line in response.aiter_lines():
                         if not line or not line.startswith("data:"):
@@ -231,7 +231,7 @@ class OpenAICompatibleProvider:
                 response = await client.post(url, headers=self._headers(), json=payload)
             if response.status_code >= 400:
                 body = response.text[:800]
-                raise ProviderError(f"Provider returned HTTP {response.status_code}: {body}", 502)
+                raise ProviderError(f"Provider returned HTTP {response.status_code}: {body}", response.status_code)
             data = response.json()
             return data["choices"][0]["message"].get("content") or ""
         except httpx.TimeoutException as exc:

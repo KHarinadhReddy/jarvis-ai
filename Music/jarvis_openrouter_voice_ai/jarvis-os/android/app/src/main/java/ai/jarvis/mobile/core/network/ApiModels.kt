@@ -39,6 +39,7 @@ data class ChatEvent(
     val type: String,
     val text: String? = null,
     val message: String? = null,
+    @SerialName("status") val status: Int? = null,
     @SerialName("tool_call") val toolCall: ToolCall? = null,
 )
 

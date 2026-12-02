@@ -94,7 +94,7 @@ class AgentOrchestrator(
                         }
                     }
                     "tool_call" -> event.toolCall?.let { calls += it }
-                    "error" -> throw ApiException(event.message ?: "The AI stream returned an error")
+                    "error" -> throw ApiException(event.message ?: "The AI stream returned an error", event.status ?: 0)
                     "done" -> Unit
                 }
             }
