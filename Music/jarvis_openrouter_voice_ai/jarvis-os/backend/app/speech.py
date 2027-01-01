@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import random
 import re
+import time
 from dataclasses import asdict, dataclass
 from typing import Iterable
 
@@ -196,6 +197,81 @@ def plan_speech(
     return segments
 
 
+# A voice that just failed is skipped for a while. Without this, every sentence
+# in a reply would pay the same timeout before falling back.
+_bad_voices: dict[str, float] = {}
+
+# Cross-locale fallbacks keep the same gender and are reliably fast. The Indian
+# male voice is the one that intermittently returns no audio at all.
+_PREFERRED_FALLBACKS = {
+    "en-IN-PrabhatNeural": "en-US-BrianNeural",
+    "en-IN-NeerjaNeural": "en-US-EmmaNeural",
+}
+
+
+def _voice_timeout(voice: str) -> float:
+    base = max(0.5, float(get_settings().tts_first_chunk_timeout_seconds))
+    # Indic voices are a little slower to open their stream; do not misclassify
+    # a working Telugu/Hindi voice as broken.
+    if voice.startswith(("te-", "hi-", "kn-", "ta-", "ml-", "mr-", "bn-", "gu-", "pa-")):
+        return max(base, 2.4)
+    return base
+
+
+def _voice_healthy(voice: str) -> bool:
+    return _bad_voices.get(voice, 0.0) <= time.monotonic()
+
+
+def _mark_voice_bad(voice: str) -> None:
+    _bad_voices[voice] = time.monotonic() + max(30, int(get_settings().tts_voice_cooldown_seconds))
+
+
+async def _synthesize_with_voice(
+    text: str,
+    *,
+    voice: str,
+    rate: str,
+    pitch: str,
+    timeout_seconds: float,
+) -> bytes:
+    """Read audio with a short first-chunk deadline, then a generous total one.
+
+    Edge TTS can hold the WebSocket open for seconds and then return no audio.
+    Waiting for the whole clip hides that failure; watching the first chunk lets
+    JARVIS switch voices in ~1.5s instead of 4-5s.
+    """
+    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
+    stream = communicate.stream()
+    audio = bytearray()
+    first_deadline = _voice_timeout(voice)
+    try:
+        while True:
+            try:
+                chunk = await asyncio.wait_for(stream.__anext__(), timeout=first_deadline)
+            except StopAsyncIteration:
+                break
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                audio.extend(chunk["data"])
+                break
+        if not audio:
+            raise SpeechError("No audio was received from Edge TTS")
+
+        async def _rest() -> None:
+            async for chunk in stream:
+                if chunk.get("type") == "audio" and chunk.get("data"):
+                    audio.extend(chunk["data"])
+
+        await asyncio.wait_for(_rest(), timeout=max(first_deadline, timeout_seconds))
+        return bytes(audio)
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            try:
+                await close()
+            except Exception:
+                pass
+
+
 async def synthesize_edge(
     text: str,
     *,
@@ -208,34 +284,42 @@ async def synthesize_edge(
     if not text.strip():
         return b""
 
-    async def _once(v: str) -> bytes:
-        communicate = edge_tts.Communicate(text=text, voice=v, rate=rate, pitch=pitch)
-        audio = bytearray()
-        async for chunk in communicate.stream():
-            if chunk.get("type") == "audio" and chunk.get("data"):
-                audio.extend(chunk["data"])
-        return bytes(audio)
-
-    try:
-        data = await asyncio.wait_for(_once(voice), timeout=timeout_seconds)
-        if data:
-            return data
-    except Exception:
-        pass
-    # A voice can intermittently return no audio. Retry once with the other
-    # native voice for the same language before giving up.
+    chain = [voice]
     fallback = _fallback_voice(voice)
-    if fallback and fallback != voice:
+    if fallback and fallback not in chain:
+        chain.append(fallback)
+    # Last resort: a fast English voice with the same gender.
+    for candidate in ("en-US-BrianNeural", "en-US-EmmaNeural"):
+        if candidate not in chain:
+            chain.append(candidate)
+
+    last_error: Exception | None = None
+    for candidate in chain:
+        if not _voice_healthy(candidate):
+            continue
         try:
-            data = await asyncio.wait_for(_once(fallback), timeout=timeout_seconds)
+            data = await _synthesize_with_voice(
+                text,
+                voice=candidate,
+                rate=rate,
+                pitch=pitch,
+                timeout_seconds=timeout_seconds,
+            )
             if data:
                 return data
-        except Exception:
-            pass
-    raise SpeechError("Speech synthesis failed; check the backend network and Edge TTS availability")
+        except Exception as exc:
+            last_error = exc
+            _mark_voice_bad(candidate)
+            continue
+    raise SpeechError(
+        "Speech synthesis failed; check the backend network and Edge TTS availability"
+    ) from last_error
 
 
 def _fallback_voice(voice: str) -> str:
+    preferred = _PREFERRED_FALLBACKS.get(voice)
+    if preferred:
+        return preferred
     for table in VOICE_OPTIONS.values():
         if voice in table.values():
             return table["female"] if voice == table["male"] else table["male"]

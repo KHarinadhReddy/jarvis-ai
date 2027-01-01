@@ -11,7 +11,18 @@ This project already runs on a public host with **no code changes**, because:
 - All secrets are injected via environment variables (no `.env` needed in the image).
 - `ALLOW_MOCK=false` in production; provider order is DeepSeek → OpenRouter → (tests-only mock).
 
-## Option A — Render (one click)
+## Option A — OCI Always Free ARM64 VM (recommended, no ngrok)
+
+The included production stack runs the backend in Docker behind Caddy with
+automatic Let's Encrypt HTTPS on an OCI Always Free Ampere A1 (ARM64) Ubuntu VM.
+It uses no ngrok, no paid resources, and keeps port 8000 private.
+
+Follow the complete runbook in [`../deploy/OCI_DEPLOYMENT.md`](../deploy/OCI_DEPLOYMENT.md).
+It covers OCI instance/security-list setup, DNS or DuckDNS, `.env` secrets,
+`install.sh`/`deploy.sh`, verification, monitoring, backups, rollback, Android
+endpoint injection, and OTA upload to the VM.
+
+## Option B — Render (one click)
 
 1. Push this repo to GitHub.
 2. Render → **New Blueprint** → pick `KHarinadhReddy/jarvis-ai`.
@@ -24,7 +35,7 @@ This project already runs on a public host with **no code changes**, because:
      but `/v1/calls/start` honestly disabled.
 4. Deploy → you get `https://jarvis-ai-backend.onrender.com`.
 
-## Option B — Fly.io
+## Option C — Fly.io
 
 ```bash
 cd jarvis-os/backend
@@ -33,49 +44,55 @@ fly secrets set OPENROUTER_API_KEY=... DEVICE_TOKEN=...
 fly deploy
 ```
 
-## Option C — Railway
+## Option D — Railway
 
 - New Project → GitHub repo → root directory `jarvis-os/backend`.
 - Build `pip install -r requirements.txt`, start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`.
 - Set `OPENROUTER_API_KEY`, `DEVICE_TOKEN`, `ALLOW_MOCK=false`.
 
-## Option D — Any Docker host
+## Option E — Any Docker host
 
 ```bash
 docker build -t jarvis-backend .
-docker run -p 8000:8000 \
+docker run -p 127.0.0.1:8000:8000 \
   -e OPENROUTER_API_KEY=... \
   -e DEVICE_TOKEN=... \
   -e ALLOW_MOCK=false \
   jarvis-backend
 ```
 
+Put Caddy or another TLS reverse proxy in front of it and never publish port
+8000 on a public interface.
+
 ## Then point the app at the public URL
 
 On the phone app → **Settings → Backend URL**, enter your public HTTPS URL, e.g.:
 
 ```
-https://jarvis-ai-backend.onrender.com
+https://jarvis.example.com
 ```
 
 and set **Device token** to the same `DEVICE_TOKEN`.
 
-To make it truly no-touch, bake it in at build time in
-`jarvis-os/android/app/build.gradle.kts`:
+To make it truly no-touch, inject the endpoint and token at build time instead
+of editing `build.gradle.kts`. Priority:
 
-```kotlin
-// debug
-buildConfigField("String", "DEFAULT_BACKEND_URL", "\"https://jarvis-ai-backend.onrender.com\"")
-buildConfigField("String", "DEFAULT_DEVICE_TOKEN", "\"<long random token>\"")
+1. Environment variables `JARVIS_BACKEND_URL` and `JARVIS_DEVICE_TOKEN`.
+2. `jarvis.backendUrl` and `jarvis.deviceToken` in
+   `jarvis-os/android/local.properties` (gitignored).
+
+```properties
+# jarvis-os/android/local.properties
+jarvis.backendUrl=https://jarvis.example.com
+jarvis.deviceToken=<long random token>
 ```
 
-```kotlin
-// release block
-buildConfigField("String", "DEFAULT_BACKEND_URL", "\"https://jarvis-ai-backend.onrender.com\"")
-buildConfigField("String", "DEFAULT_DEVICE_TOKEN", "\"<long random token>\"")
-```
-
-and rebuild + reinstall. Then **no laptop, no `adb reverse`, no local backend** is required.
+Then rebuild + reinstall (`gradlew.bat :app:assembleDebug`). No laptop, no
+`adb reverse`, and no local backend are required. Until a permanent endpoint is
+configured, builds keep the legacy ngrok fallback so existing installs keep
+working; existing installs migrate their saved URL only after an authenticated
+`/v1/health` probe against the newly built-in endpoint succeeds. Release builds
+require HTTPS and disable cleartext traffic.
 
 ## Free call assistant (LiveKit + Supabase)
 
@@ -155,28 +172,41 @@ reason and creates no fake room.
 - **No arbitrary outbound phone calls.** The free scope does not include SIP/PSTN dialing.
 - **No guaranteed uptime or SLA.** LiveKit, Supabase, and OpenRouter are free tiers.
 - Free OpenRouter models can return `429 free-models-per-day`; replies may fail until reset.
-- The ngrok URL used during development is temporary and depends on this PC. Use a
-  real host (Render/Fly/Railway/Docker) for anything that must survive a reboot.
+- The ngrok tunnel is no longer part of the production architecture. Use the
+  OCI Always Free deployment (`../deploy/OCI_DEPLOYMENT.md`) or another
+  permanent HTTPS host; the OCI bundle is prepared but was not provisioned or
+  verified in this workspace.
 - Without Supabase, call state is memory-only and resets when the backend restarts.
 - "Connect approved caller" means an app-to-app call invitation, not a phone-network transfer.
 
 ## Verify
 
 ```bash
-curl https://your-public-url/v1/health
+BASE="https://your-public-url"
+TOKEN="<DEVICE_TOKEN>"
+
+# Public liveness only (no auth): {"status":"ok"}
+curl -fsS "${BASE}/healthz"
+
+# Everything below requires the device token; without it expect 401.
+curl -fsS -H "Authorization: Bearer ${TOKEN}" "${BASE}/v1/health"
 # expect {"status":"online",...,"provider":"openrouter",...,"configured":true}
 # /v1/health also includes the ranked free model list (models + model_details).
-curl https://your-public-url/v1/models
+curl -fsS -H "Authorization: Bearer ${TOKEN}" "${BASE}/v1/models"
 # all zero-cost OpenRouter models, ranked strongest first; JSON API for the app
 # Open https://your-public-url/models in a browser for the readable HUD page.
-curl https://your-public-url/v1/calls/capabilities
+curl -fsS -H "Authorization: Bearer ${TOKEN}" "${BASE}/v1/calls/capabilities"
 # {"livekit":true|false,"supabase":true|false,"scope":[...],"limitations":[...]}
 # Open https://your-public-url/calls for the call-control HUD (needs device token).
+# The call WebSocket at wss://your-public-url/ws/calls also requires
+# "Authorization: Bearer <token>" (query-string tokens are not supported).
 ```
 
 ## Security
 
 - `ALLOW_MOCK=false`.
-- Long random `DEVICE_TOKEN`.
-- `ALLOWED_ORIGINS` left empty for Android-only use.
-- Keys only in platform env, never in the repo.
+- Long random `DEVICE_TOKEN`; rotation can use `DEVICE_TOKEN_PREVIOUS` temporarily.
+- `ALLOWED_ORIGINS` left empty for Android-only use (never `*` in production).
+- Keys only in platform env / the server `.env`, never in the repo or APK.
+- Public HTTPS only; backend port 8000 stays bound to loopback behind Caddy.
+- Per-IP rate limits apply to chat, uploads, TTS, and repeated auth failures.

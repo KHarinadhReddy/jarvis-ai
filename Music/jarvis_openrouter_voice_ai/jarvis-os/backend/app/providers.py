@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
@@ -10,6 +11,57 @@ import httpx
 from .config import Settings, get_settings
 
 log = logging.getLogger("jarvis.provider")
+
+# One keep-alive client for every model call. Creating a fresh AsyncClient
+# costs a DNS lookup and TLS handshake on each request, which measured
+# 400-600ms against Groq on this machine. Reusing the pool keeps the
+# connection warm between turns. httpx clients are bound to an event loop, so
+# the client is recreated if the loop changes (tests use a fresh loop).
+_shared_client: httpx.AsyncClient | None = None
+_shared_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _shared_http_client() -> httpx.AsyncClient:
+    global _shared_client, _shared_loop
+    loop = asyncio.get_running_loop()
+    if _shared_client is None or _shared_loop is not loop or _shared_client.is_closed:
+        _shared_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0),
+            limits=httpx.Limits(
+                max_connections=100,
+                max_keepalive_connections=20,
+                keepalive_expiry=300.0,
+            ),
+        )
+        _shared_loop = loop
+    return _shared_client
+
+
+async def close_shared_http_client() -> None:
+    global _shared_client, _shared_loop
+    client = _shared_client
+    _shared_client = None
+    _shared_loop = None
+    if client is not None and not client.is_closed:
+        try:
+            await client.aclose()
+        except Exception:
+            pass
+
+
+async def warm_provider_connections(settings: Settings) -> None:
+    """Open TLS connections in the background before the first user turn."""
+    targets: list[tuple[str, str]] = []
+    if settings.groq_api_key:
+        targets.append((f"{settings.groq_base_url.rstrip('/')}/models", settings.groq_api_key))
+    if settings.openrouter_api_key:
+        targets.append((f"{settings.openrouter_base_url.rstrip('/')}/models", settings.openrouter_api_key))
+    client = _shared_http_client()
+    for url, key in targets:
+        try:
+            await client.get(url, headers={"Authorization": f"Bearer {key}"}, timeout=10.0)
+        except Exception as exc:
+            log.debug("Provider warmup failed for %s: %s", url, exc)
 
 
 class ProviderError(RuntimeError):
@@ -152,48 +204,58 @@ class OpenAICompatibleProvider:
         tool_calls: dict[int, dict[str, Any]] = {}
         usage: dict[str, Any] | None = None
         try:
-            timeout = httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0)
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                async with client.stream("POST", url, headers=self._headers(), json=payload) as response:
-                    if response.status_code >= 400:
-                        body = (await response.aread()).decode("utf-8", "replace")[:800]
-                        raise ProviderError(
-                            f"Provider returned HTTP {response.status_code}: {body}",
-                            response.status_code,
-                        )
-                    async for line in response.aiter_lines():
-                        if not line or not line.startswith("data:"):
-                            continue
-                        raw = line[5:].strip()
-                        if raw == "[DONE]":
-                            break
+            client = _shared_http_client()
+            async with client.stream("POST", url, headers=self._headers(), json=payload) as response:
+                if response.status_code >= 400:
+                    body = (await response.aread()).decode("utf-8", "replace")[:800]
+                    raise ProviderError(
+                        f"Provider returned HTTP {response.status_code}: {body}",
+                        response.status_code,
+                    )
+                async for line in response.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if raw == "[DONE]":
+                        break
+                    try:
+                        obj = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    err = obj.get("error")
+                    if isinstance(err, dict):
+                        message = str(err.get("message") or err.get("code") or "AI provider returned an error")
+                        status = err.get("status_code") or err.get("code")
                         try:
-                            obj = json.loads(raw)
-                        except json.JSONDecodeError:
-                            continue
-                        if obj.get("usage"):
-                            usage = obj["usage"]
-                        for choice in obj.get("choices", []):
-                            delta = choice.get("delta") or {}
-                            reasoning = delta.get("reasoning_content")
-                            if reasoning:
-                                yield {"type": "reasoning", "text": reasoning}
-                            content = delta.get("content")
-                            if content:
-                                yield {"type": "token", "text": content}
-                            for tc in delta.get("tool_calls") or []:
-                                index = int(tc.get("index", 0))
-                                slot = tool_calls.setdefault(
-                                    index,
-                                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
-                                )
-                                if tc.get("id"):
-                                    slot["id"] = tc["id"]
-                                fn = tc.get("function") or {}
-                                if fn.get("name"):
-                                    slot["function"]["name"] += fn["name"]
-                                if fn.get("arguments"):
-                                    slot["function"]["arguments"] += fn["arguments"]
+                            status_code = int(status)
+                        except Exception:
+                            status_code = 502
+                        if status_code < 400 or status_code > 599:
+                            status_code = 502
+                        raise ProviderError(message, status_code)
+                    if obj.get("usage"):
+                        usage = obj["usage"]
+                    for choice in obj.get("choices", []):
+                        delta = choice.get("delta") or {}
+                        reasoning = delta.get("reasoning_content")
+                        if reasoning:
+                            yield {"type": "reasoning", "text": reasoning}
+                        content = delta.get("content")
+                        if content:
+                            yield {"type": "token", "text": content}
+                        for tc in delta.get("tool_calls") or []:
+                            index = int(tc.get("index", 0))
+                            slot = tool_calls.setdefault(
+                                index,
+                                {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                            )
+                            if tc.get("id"):
+                                slot["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                slot["function"]["name"] += fn["name"]
+                            if fn.get("arguments"):
+                                slot["function"]["arguments"] += fn["arguments"]
             for slot in tool_calls.values():
                 yield {"type": "tool_call", "tool_call": slot}
             if usage:
@@ -226,9 +288,8 @@ class OpenAICompatibleProvider:
         )
         url = f"{self.base_url}/chat/completions"
         try:
-            timeout = httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0)
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(url, headers=self._headers(), json=payload)
+            client = _shared_http_client()
+            response = await client.post(url, headers=self._headers(), json=payload)
             if response.status_code >= 400:
                 body = response.text[:800]
                 raise ProviderError(f"Provider returned HTTP {response.status_code}: {body}", response.status_code)
@@ -298,6 +359,23 @@ class MockProvider:
         max_tokens: int = 1600,
     ) -> str:
         if json_mode:
+            text_parts: list[str] = []
+            for message in messages:
+                content = message.content
+                if isinstance(content, str):
+                    text_parts.append(content)
+                elif isinstance(content, list):
+                    for part in content:
+                        if isinstance(part, dict) and isinstance(part.get("text"), str):
+                            text_parts.append(part["text"])
+            prompt_text = "\n".join(text_parts).lower()
+            if "grounding rules" in prompt_text or '"elements"' in prompt_text:
+                return (
+                    '{"description":"Mock screen grounding.","objects":[],"text":"",'
+                    '"translation":"","answer":"","safety":"ok","elements":['
+                    '{"label":"Settings","left":0.1,"top":0.2,"right":0.5,"bottom":0.28,"confidence":0.9},'
+                    '{"label":"Search","left":0.2,"top":0.7,"right":0.8,"bottom":0.76,"confidence":0.8}]}'
+                )
             return '{"description":"A test image.","objects":[],"text":"","translation":"","answer":"Test result","safety":"ok"}'
         return "Systems online. This is a test response from the mock provider."
 
@@ -323,6 +401,17 @@ def _deepseek(settings: Settings, model: str) -> AIProvider:
     )
 
 
+def _groq(settings: Settings, model: str) -> AIProvider:
+    return OpenAICompatibleProvider(
+        name="groq",
+        base_url=settings.groq_base_url,
+        api_key=settings.groq_api_key,
+        model=model,
+        supports_thinking=False,
+        supports_reasoning=False,
+    )
+
+
 def build_provider(settings: Settings | None = None, model: str | None = None) -> AIProvider:
     """Build a provider for the requested model, not just the global default.
 
@@ -336,6 +425,16 @@ def build_provider(settings: Settings | None = None, model: str | None = None) -
     requested = (model or "").strip()
 
     if requested:
+        # JARVIS-specific prefix so a Groq model ID can never be mistaken for an
+        # OpenRouter ID (many Groq IDs also contain a slash).
+        if requested.lower().startswith("groq/"):
+            groq_model = requested.split("/", 1)[1].strip()
+            if settings.groq_api_key:
+                return _groq(settings, groq_model)
+            return UnavailableModelProvider(
+                requested,
+                "The selected Groq model needs GROQ_API_KEY on the server.",
+            )
         if "/" in requested:
             if settings.openrouter_api_key:
                 return _openrouter(settings, requested)
@@ -359,6 +458,8 @@ def build_provider(settings: Settings | None = None, model: str | None = None) -
         return _deepseek(settings, settings.deepseek_model)
     if settings.openrouter_api_key:
         return _openrouter(settings, settings.openrouter_model)
+    if settings.groq_api_key:
+        return _groq(settings, settings.groq_model)
     if settings.allow_mock:
         return MockProvider()
     return UnconfiguredProvider()
@@ -369,6 +470,6 @@ def resolve_provider(base: AIProvider, settings: Settings, model: str | None) ->
     selected = (model or "").strip()
     if not selected:
         return base
-    if base.name in {"mock", "unconfigured", "unavailable"}:
+    if base.name in {"mock", "unconfigured"}:
         return base
     return build_provider(settings, selected)

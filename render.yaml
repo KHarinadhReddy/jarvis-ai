@@ -1,26 +1,60 @@
-# Render Blueprint for J.A.R.V.I.S. FastAPI backend (no-laptop, public HTTPS).
+# J.A.R.V.I.S. backend on Render (free plan).
+#
+# Deploy: Render Dashboard -> New -> Blueprint -> pick KHarinadhReddy/jarvis-ai.
+# Render reads this file from the repo root and prompts for the `sync: false`
+# secrets (OPENROUTER_API_KEY, GROQ_API_KEY, DEVICE_TOKEN, optional LiveKit/Supabase).
+#
+# Free plan facts (Jan 2027):
+#  - 512 MB RAM, 0.1 CPU, public HTTPS on https://<name>.onrender.com
+#  - Spins down after 15 min without traffic; first request wakes it in ~1 min
+#  - No persistent disk: auth state is in memory. Static DEVICE_TOKEN still works.
+#  - 750 instance hours/month per workspace (enough for one always-awake service)
 services:
   - type: web
     name: jarvis-ai-backend
     runtime: python
     rootDir: Music/jarvis_openrouter_voice_ai/jarvis-os/backend
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     plan: free
-    healthCheckPath: /v1/health
+    region: singapore
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips=*
+    healthCheckPath: /healthz
+    autoDeploy: true
     envVars:
-      # Secrets are NOT set here; enter them in the Render dashboard.
+      - key: PYTHON_VERSION
+        value: "3.12.8"
       - key: OPENROUTER_API_KEY
         sync: false
-      - key: DEEPSEEK_API_KEY
+      - key: GROQ_API_KEY
         sync: false
-      - key: OPENROUTER_MODEL
-        value: nvidia/nemotron-3.5-super-vl:free
-      - key: DEEPSEEK_MODEL
-        value: deepseek-flash
       - key: DEVICE_TOKEN
         sync: false
       - key: ALLOW_MOCK
         value: "false"
       - key: ALLOWED_ORIGINS
         value: ""
+      # No private container address is reachable from a phone.
+      - key: UPDATES_LAN_URLS_ENABLED
+        value: "0"
+      - key: SESSION_COOKIE_SECURE
+        value: "1"
+      # No Piper voice files in the repo: use the free Edge neural voices.
+      - key: TTS_ENGINE
+        value: "edge"
+      - key: OPENROUTER_MODEL
+        value: nvidia/nemotron-3.5-super-vl:free
+      # Optional free call assistant. Leave blank to keep call APIs present
+      # but honestly disabled (503 from /v1/calls/start).
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: LIVEKIT_AGENT_NAME
+        value: jarvis-call-agent
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false

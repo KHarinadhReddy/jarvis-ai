@@ -6,7 +6,13 @@ pydantic-settings>=2.12,<3.0
 python-dotenv>=1.1,<2.0
 python-multipart>=0.0.20,<1.0
 edge-tts>=7.2,<8.0
+piper-tts>=1.9,<2.0
+lameenc>=1.9,<2.0
 pytest>=8.4,<9.0
 pytest-asyncio>=1.2,<2.0
 respx>=0.22,<1.0
 livekit-api>=1.2.2,<2.0.0
+# Live web dependencies
+trafilatura>=1.6,<2.0
+beautifulsoup4>=4.12,<5.0
+lxml>=5.2,<6.0

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import hmac
+import asyncio
 import html
 import json
 import logging
@@ -16,10 +16,11 @@ from google.protobuf.json_format import MessageToDict
 from livekit import api as lk_api
 from pydantic import BaseModel, Field
 
+from ..auth import get_auth_store
 from ..call_events import call_events
 from ..call_store import get_call_store
 from ..config import Settings, get_settings
-from ..security import require_device
+from ..security import require_browser_session, require_device
 
 log = logging.getLogger("jarvis.calls")
 router = APIRouter(tags=["calls"])
@@ -50,6 +51,9 @@ class StartCallIn(BaseModel):
     label: str = Field(default="", max_length=120)
     subject: str = Field(default="", max_length=300)
     language: str = Field(default="auto", max_length=40)
+    # The model and voice chosen in the app apply to the call too.
+    model: str = Field(default="", max_length=160)
+    voice_gender: Literal["male", "female"] = "male"
     record: bool = False
     invite: bool = False
 
@@ -247,7 +251,10 @@ async def _publish(event: dict[str, Any]) -> None:
 
 
 @router.get("/v1/calls/capabilities")
-async def capabilities(settings: Settings = Depends(get_settings)) -> dict[str, Any]:
+async def capabilities(
+    _: str = Depends(require_device),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
     return _capabilities(settings)
 
 
@@ -346,6 +353,8 @@ async def start_call(
         "record": bool(request.record),
         "recording_consent": "explicit" if request.record else "not_requested",
         "invite": bool(request.invite),
+        "model": request.model.strip() or settings.call_primary_model,
+        "voice_gender": request.voice_gender,
         "rules": rules,
         "contact": contact or {},
     }
@@ -642,12 +651,40 @@ async def livekit_webhook(request: Request) -> dict[str, Any]:
 
 
 @router.websocket("/ws/calls")
-async def call_socket(websocket: WebSocket, token: str = Query(default="")) -> None:
+async def call_socket(websocket: WebSocket) -> None:
+    """Call event stream.
+
+    Android keeps using the bearer Authorization header. Browsers never put a
+    token in the URL: they obtain a single-use short-lived ticket from
+    POST /v1/auth/ws-ticket and send ``{"ticket": "..."}`` as the first message.
+    No protected event is emitted until that ticket is validated and consumed.
+    """
     settings = get_settings()
-    if not hmac.compare_digest(token, settings.device_token):
-        await websocket.close(code=1008)
-        return
-    await websocket.accept()
+    store = get_auth_store(settings)
+    authorization = websocket.headers.get("authorization", "")
+    header_token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
+
+    if header_token:
+        if store.validate_access_token(header_token, settings) is None:
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+    else:
+        # Query-string tokens are intentionally ignored. Accept only so the
+        # browser can send the ticket as its first message, then validate it
+        # before subscribing to protected call events.
+        await websocket.accept()
+        try:
+            raw = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
+            payload = json.loads(raw)
+        except (asyncio.TimeoutError, WebSocketDisconnect, ValueError, TypeError):
+            await _safe_ws_close(websocket, 1008)
+            return
+        ticket = payload.get("ticket") if isinstance(payload, dict) else None
+        if not isinstance(ticket, str) or store.consume_ws_ticket(ticket) is None:
+            await _safe_ws_close(websocket, 1008)
+            return
+
     queue = call_events.subscribe()
     try:
         while True:
@@ -661,7 +698,14 @@ async def call_socket(websocket: WebSocket, token: str = Query(default="")) -> N
         call_events.unsubscribe(queue)
 
 
-@router.get("/calls", response_class=HTMLResponse)
+async def _safe_ws_close(websocket: WebSocket, code: int) -> None:
+    try:
+        await websocket.close(code=code)
+    except Exception:
+        pass
+
+
+@router.get("/calls", response_class=HTMLResponse, dependencies=[Depends(require_browser_session)])
 async def calls_page() -> str:
     return """<!doctype html>
 <html lang="en">
@@ -689,9 +733,8 @@ pre{background:#04121b;border:1px solid #123849;border-radius:8px;padding:10px;m
 <h1>J.A.R.V.I.S. / CALL CONTROL</h1>
 <div class="meta">Free scope: app-to-app WebRTC and inbound screening. No arbitrary phone numbers, no uptime guarantee.</div>
 <div class="panel" style="margin-top:14px">
-<label for="token">Device pairing token</label>
-<input id="token" type="password" placeholder="Paste the token shown in the app Settings screen">
-<div class="meta" id="status">Enter the device token to load call controls.</div>
+<div class="row"><span class="meta" style="flex:1">Authenticated browser session. No credential is stored in browser storage.</span><button id="logout" type="button" style="width:auto">Sign out</button></div>
+<div class="meta" id="status">Loading call controls...</div>
 </div>
 <div class="grid">
 <div class="panel">
@@ -728,21 +771,36 @@ pre{background:#04121b;border:1px solid #123849;border-radius:8px;padding:10px;m
 </div>
 <script>
 const $ = id => document.getElementById(id);
-let token = localStorage.getItem('jarvis-device-token') || '';
-$('token').value = token;
-function auth(){ return {'Authorization':'Bearer '+$('token').value.trim(),'Content-Type':'application/json'}; }
-function saveToken(){ token=$('token').value.trim(); localStorage.setItem('jarvis-device-token',token); }
+let csrfToken = '';
+let signedOut = false;
 function show(id,value){ $(id).textContent=typeof value==='string'?value:JSON.stringify(value,null,2); }
+async function loadSession(){
+  const response = await fetch('/v1/auth/session',{credentials:'include'});
+  if(!response.ok){ window.location.href='/login?next=/calls'; throw new Error('Session expired'); }
+  const data = await response.json();
+  csrfToken = data.csrf_token || '';
+}
+async function signOut(){
+  signedOut = true;
+  if(window.jarvisSocket){ try{ window.jarvisSocket.close(); }catch(_){} window.jarvisSocket=null; }
+  try{
+    await fetch('/v1/auth/logout',{method:'POST',credentials:'include',headers:{'X-CSRF-Token':csrfToken}});
+  }finally{
+    window.location.href='/login?next=/calls';
+  }
+}
 async function api(path,options={}){
-  const response=await fetch(path,{...options,headers:{...(options.headers||{}),...auth()}});
+  const headers = Object.assign({'Content-Type':'application/json'}, options.headers||{});
+  const method = (options.method||'GET').toUpperCase();
+  if(method!=='GET' && method!=='HEAD') headers['X-CSRF-Token'] = csrfToken;
+  const response = await fetch(path, Object.assign({}, options, {headers, credentials:'include'}));
+  if(response.status===401){ window.location.href='/login?next=/calls'; }
   const text=await response.text();
   let body; try{body=JSON.parse(text);}catch{body=text;}
   if(!response.ok) throw new Error(body.detail||body||('HTTP '+response.status));
   return body;
 }
 async function loadAll(){
-  saveToken();
-  if(!token){$('status').textContent='Enter the device token to load call controls.';return;}
   $('status').textContent='Loading call controls...';
   try{
     const rules=await api('/v1/calls/rules');
@@ -757,19 +815,28 @@ async function loadAll(){
 }
 async function loadCaps(){
   try{
-    const caps=await fetch('/v1/calls/capabilities').then(r=>r.json());
+    const caps=await api('/v1/calls/capabilities');
     show('caps',caps);
   }catch(e){show('caps',e.message);}
 }
-function connectSocket(){
-  if(window.jarvisSocket) return;
-  const proto=location.protocol==='https:'?'wss:':'ws:';
-  const sock=new WebSocket(proto+'//'+location.host+'/ws/calls?token='+encodeURIComponent(token));
-  window.jarvisSocket=sock;
-  sock.onmessage=ev=>{const el=$('calls');const old=el.textContent.startsWith('LIVE ')?el.textContent.slice(5):'';el.textContent='LIVE '+ev.data+'\\n'+old;};
-  sock.onclose=()=>{window.jarvisSocket=null;};
+async function connectSocket(){
+  if(signedOut || window.jarvisSocket) return;
+  try{
+    const ticketResponse = await fetch('/v1/auth/ws-ticket',{method:'POST',credentials:'include',headers:{'X-CSRF-Token':csrfToken}});
+    if(ticketResponse.status===401){ window.location.href='/login?next=/calls'; return; }
+    if(!ticketResponse.ok) throw new Error('WebSocket ticket denied');
+    const ticketBody = await ticketResponse.json();
+    const proto=location.protocol==='https:'?'wss:':'ws:';
+    const sock=new WebSocket(proto+'//'+location.host+'/ws/calls');
+    window.jarvisSocket=sock;
+    sock.onopen=()=>{ sock.send(JSON.stringify({ticket:ticketBody.ticket})); };
+    sock.onmessage=ev=>{const el=$('calls');const old=el.textContent.startsWith('LIVE ')?el.textContent.slice(5):'';el.textContent='LIVE '+ev.data+'\\n'+old;};
+    sock.onclose=()=>{window.jarvisSocket=null; if(!signedOut) setTimeout(connectSocket, 3000);};
+  }catch(e){
+    if(!signedOut) setTimeout(connectSocket, 3000);
+  }
 }
-$('token').addEventListener('change',()=>{if(window.jarvisSocket){window.jarvisSocket.close();}});
+$('logout').onclick=signOut;
 $('refreshCaps').onclick=loadCaps;
 $('refreshCalls').onclick=loadAll;
 $('saveRules').onclick=async()=>{
@@ -790,7 +857,15 @@ $('addContact').onclick=async()=>{
     $('cname').value='';$('cphone').value='';loadAll();
   }catch(e){$('status').className='meta bad';$('status').textContent=e.message;}
 };
-loadCaps();loadAll();
+(async()=>{
+  try{
+    await loadSession();
+    await loadCaps();
+    await loadAll();
+  }catch(e){
+    show('caps', e.message);
+  }
+})();
 </script>
 </body>
 </html>"""

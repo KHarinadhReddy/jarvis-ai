@@ -9,23 +9,32 @@ from ..config import Settings, get_settings
 from ..deps import get_provider
 from ..model_catalog import get_catalog
 from ..providers import AIProvider
+from ..security import require_browser_session, require_device
 
 router = APIRouter(tags=["system"])
 
 
-@router.get("/")
+@router.get("/healthz")
+async def healthz() -> dict:
+    """Minimal unauthenticated liveness probe for reverse proxies and uptime checks."""
+    return {"status": "ok"}
+
+
+@router.get("/", dependencies=[Depends(require_device)])
 async def root() -> dict:
     return {
         "name": "J.A.R.V.I.S. Backend",
         "version": get_settings().version,
         "docs": "/docs",
         "health": "/v1/health",
+        "healthz": "/healthz",
         "models": "/models",
         "calls": "/calls",
+        "webintel": "/webintel",
     }
 
 
-@router.get("/v1/health")
+@router.get("/v1/health", dependencies=[Depends(require_device)])
 async def health(
     provider: AIProvider = Depends(get_provider),
     settings: Settings = Depends(get_settings),
@@ -60,7 +69,7 @@ async def health(
     }
 
 
-@router.get("/v1/models")
+@router.get("/v1/models", dependencies=[Depends(require_device)])
 async def models(
     provider: AIProvider = Depends(get_provider),
     settings: Settings = Depends(get_settings),
@@ -85,7 +94,7 @@ async def models(
     }
 
 
-@router.get("/models", response_class=HTMLResponse)
+@router.get("/models", response_class=HTMLResponse, dependencies=[Depends(require_browser_session)])
 async def models_page(settings: Settings = Depends(get_settings)) -> str:
     catalog = await get_catalog(settings)
     rows = []

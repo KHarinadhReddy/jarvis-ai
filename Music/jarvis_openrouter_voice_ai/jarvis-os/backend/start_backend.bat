@@ -12,7 +12,8 @@ if not exist ".venv\Scripts\python.exe" (
 
 echo ============================================
 echo   J.A.R.V.I.S. Backend starting on :8000
-echo   Health: http://127.0.0.1:8000/v1/health
+echo   Local liveness: http://127.0.0.1:8000/healthz
+echo   Status (Bearer DEVICE_TOKEN): http://127.0.0.1:8000/v1/health
 echo ============================================
 
 call .venv\Scripts\activate.bat

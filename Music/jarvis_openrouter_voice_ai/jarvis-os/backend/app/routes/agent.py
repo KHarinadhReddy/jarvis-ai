@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ..deps import get_provider
 from ..prompts import AGENT_SYSTEM
 from ..providers import AIProvider, ChatMessage, ProviderError
+from ..routes.chat import _friendly_error
 from ..security import require_device
 
 log = logging.getLogger("jarvis.agent")
@@ -40,7 +41,7 @@ async def plan(request: AgentRequest, provider: AIProvider = Depends(get_provide
             max_tokens=1800,
         )
     except ProviderError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status_code, detail=_friendly_error(exc)) from exc
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:

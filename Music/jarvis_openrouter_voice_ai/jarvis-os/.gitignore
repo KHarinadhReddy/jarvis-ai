@@ -10,7 +10,20 @@ captures/
 app/build/
 backend/.venv/
 backend/.env
+backend/auth_state.json
+backend/voices/
 __pycache__/
 .pytest_cache/
 *.pyc
 scripts/logs/
+backend/releases/
+
+# Production deployment secrets, runtime data, backups, and bundles
+deploy/.env
+deploy/data/
+deploy/backups/
+deploy/*.tar.gz
+/jarvis-deploy*.tar.gz
+
+# Local-only secret staging for Render
+backend/render-secrets.local.txt

@@ -27,4 +27,6 @@ layout.json
 wake_config.json
 .update_status.json
 jarvis_bg_b64.txt
+jarvis-deploy*.tar.gz
 8
+/render-secrets.local.txt
