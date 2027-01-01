@@ -16,7 +16,7 @@ __pycache__/
 .pytest_cache/
 *.pyc
 scripts/logs/
-backend/releases/
+# backend/releases/  (committed for OTA updates)
 
 # Production deployment secrets, runtime data, backups, and bundles
 deploy/.env
